@@ -280,7 +280,7 @@ function allSampleIssues(image) {
   if (!result) return [];
   const issues = [...result.issues];
   if (image.media_type === "video" && image.has_mask) {
-    issues.push({title: "Keyframe masks", message: "AI Toolkit uses a static loss mask. Check that you also exported a .mask.png file.", review: true});
+    issues.push({title: "Keyframe masks", message: "Weight uses a static .mask.png in AI Toolkit. Preserve has its own keyframes and requires train.preservation_teacher.", review: true});
   }
   const {min_t: lo, max_t: hi} = result;
   if (image.media_type !== "image" || result.excluded || (lo == null && hi == null)) return issues;

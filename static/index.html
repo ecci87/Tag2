@@ -136,6 +136,7 @@
               <button type="button" data-mask-role="weight" title="Training weight">Weight</button>
               <button type="button" data-mask-role="detail" title="Local detail emphasis">Detail</button>
               <button type="button" data-mask-role="guard" title="Exclude from teacher preservation">Guard</button>
+              <button type="button" data-mask-role="preserve" title="Keep a fixed LoRA checkpoint's predictions">Preserve</button>
             </div>
             <div id="mask-role-note"></div>
             <label id="mask-contour-label" title="Trace edges from the original image as a visual guide. Never saved in a mask.">
@@ -199,6 +200,15 @@
               <button id="mask-head-clear" type="button">Clean</button>
               <div id="mask-head-summary"></div>
             </div>
+            <details id="preserve-preview" hidden>
+              <summary id="preserve-status"></summary>
+              <div>
+                <label>Strength<input id="preserve-strength" type="number" value="0.3" min="0" step="any"></label>
+                <label>Min σ<input id="preserve-min" type="number" value="0.35" min="0" max="1" step="any"></label>
+                <label>Fade in<input id="preserve-fade" type="number" value="0.2" min="0" max="1" step="any"></label>
+              </div>
+              Preview only. Match these values to train.preservation_teacher in the job YAML.
+            </details>
             <div id="mask-latent-preview-meta">
               <span id="mask-latent-base-size-label">Base 512×512</span>
               <span id="mask-latent-grid-size-label">Latent 32×32</span>

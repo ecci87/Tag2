@@ -49,6 +49,27 @@ Use **Mask → Latent Preview** with **H3 bucket estimate** enabled. Set **Res.*
 
 **Show contours** draws the source edges over the active mask, even with noise enabled. The Detail and Guard overlays keep half of the source image visible at zero. **Show Mask** displays actual mask values. Neither the contours nor the display opacity affect exported pixels or signal measurements.
 
+### Preserve with a fixed LoRA checkpoint
+
+Select **Mask → Preserve**. Paint white to suppress the training target there and match an earlier LoRA at sufficiently high noise. Black leaves normal training unchanged. Gray blends between the two. The mask appears at half opacity over the original. Use **Show Mask** to check the stored values.
+
+On video, use **+** on the timeline to create a key at the current source frame. Between keys you edit the preceding key. The matching trainer linearly interpolates mask intensities, with no motion tracking. Before the first key the mask is off, after the last it holds. To end preservation, add a final black key. For an abrupt change, place two keys one frame apart. Weight and Preserve have independent timelines.
+
+Image masks use `.tag2/shared/photo.jpg.preserve.png` or the selected profile. Video keys are shared across profiles, e.g. `clip.mp4.preserve.mask.f000024.png`. Copy the keys with the original clip. Recheck timing if you cut or retime a video.
+
+In **Latent Preview** the Preserve row shows the teacher coefficient for white at the current noise level. Expand it to match your job settings. These controls are local estimates. Enable the teacher in the matching AI Toolkit fork under the existing `train` block.
+
+```yaml
+preservation_teacher:
+  source: lora
+  path: "/path/to/frozen-checkpoint.safetensors"
+  strength: 0.3
+  min_sigma: 0.35
+  fade_in: 0.2
+```
+
+Use the same LoRA architecture, rank and scale. The checkpoint must be accessible to the trainer. Without this block the masks are ignored. Set `preserve_masks: false` on individual datasets to opt out.
+
 ## Caption and reference variants
 
 Select one image and click **+ Variant** above References. Tag2 saves pending caption edits and copies the current caption and ordered references. Change just the wording, remove all references for a text-only variant, or drop different images. Switch between the tabs to edit each pairing in the usual caption editor. The original image, masks, split, origin and sample settings are shared. **Delete** removes only the selected extra variant.

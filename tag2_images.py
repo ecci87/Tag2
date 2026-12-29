@@ -20,7 +20,8 @@ from pathlib import Path
 
 from PIL import Image, ImageFilter, ImageOps
 
-from tag2_profiles import PROFILES, active_profile, profile_file, sidecar, region_file, mask_role
+from glob import escape
+from tag2_profiles import PROFILES, REGION_ROLES, active_profile, profile_file, sidecar, region_file, mask_role
 
 try:
     import piexif
@@ -136,26 +137,38 @@ def _parse_video_mask_frame_index(path_value: str) -> int | None:
         return None
 
 
+def _video_mask_prefix(video_path, role=None):
+    role = role or mask_role.get()
+    if role not in ("weight", "preserve"):
+        raise ValueError("Video masks support Weight and Preserve")
+    return str(video_path) + (".preserve" if role == "preserve" else "")
+
+
 def _get_video_mask_path(video_path: str, frame_index: int) -> Path:
     """Build the mask sidecar path for a video key frame."""
     normalized_index = _normalize_video_mask_frame_index(frame_index)
-    return Path(f"{video_path}.mask.f{normalized_index:0{VIDEO_MASK_FRAME_PADDING}d}.png")
+    return Path(f"{_video_mask_prefix(video_path)}.mask.f{normalized_index:0{VIDEO_MASK_FRAME_PADDING}d}.png")
 
 
-def _list_video_mask_paths(video_path: str) -> list[Path]:
+def _list_video_mask_paths(video_path: str, role=None) -> list[Path]:
     """Return sorted key-frame mask sidecars for a video path."""
-    video_file = Path(str(video_path or ""))
+    video_file = Path(_video_mask_prefix(video_path, role))
     if not video_file.name:
         return []
-    candidates = sorted(video_file.parent.glob(f"{video_file.name}.mask.f*.png"), key=lambda item: item.name.lower())
+    candidates = video_file.parent.glob(f"{escape(video_file.name)}.mask.f*.png")
     keyed_candidates: list[tuple[int, Path]] = []
     for candidate in candidates:
         frame_index = _parse_video_mask_frame_index(candidate.name)
-        if frame_index is None:
+        if frame_index is None or VIDEO_MASK_SIDECAR_PATTERN.match(candidate.name)["source_name"] != video_file.name:
             continue
         keyed_candidates.append((frame_index, candidate))
     keyed_candidates.sort(key=lambda item: (item[0], item[1].name.lower()))
     return [candidate for _, candidate in keyed_candidates]
+
+
+def _all_video_masks(video_path):
+    for role in ("weight", "preserve"):
+        yield from _list_video_mask_paths(video_path, role)
 
 
 def _has_video_mask_sidecars(video_path: str) -> bool:
@@ -318,7 +331,7 @@ def _write_default_video_mask(
         Path(target["path"]),
         image_width,
         image_height,
-        default_value=default_value,
+        default_value=0 if mask_role.get() == "preserve" else default_value,
         source_mask_path=source_mask_path,
     )
     info.update({
@@ -484,7 +497,7 @@ def _all_mask_files(image_path):
     for profile in PROFILES:
         yield profile_file(image_path, profile, ".mask.png"), backup.with_suffix(f".{profile}.png")
     for profile in ("shared", *PROFILES):
-        for role in ("detail", "guard"):
+        for role in REGION_ROLES:
             media = Path(image_path)
             mask = media.parent / ".tag2" / profile / f"{media.name}.{role}.png"
             yield mask, backup.with_suffix(f".{profile}.{role}.png")

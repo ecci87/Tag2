@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from PIL import Image, ImageOps
 
 from tag2_metadata import _read_metadata_file, _metadata_for_update, _write_metadata_file
-from tag2_profiles import PROFILES, active_profile, profile_file, region_file
+from tag2_profiles import PROFILES, REGION_ROLES, active_profile, profile_file, region_file
 from tag2_captions import _get_caption_path
 from tag2_variants import all_references, selected_id, variant_row
 
@@ -139,7 +139,7 @@ def inspect_references(path: str):
 def reference_data(target, key):
     meta = _read_metadata_file(str(target))
     row = variant_row(meta, key)
-    roles = [role for role in ("detail", "guard") if region_file(target, role).is_file()]
+    roles = [role for role in REGION_ROLES if region_file(target, role).is_file()]
     return {"items": ref_info(target, row.get("references", [])), "roles": roles, "metadata": meta, "variant": key}
 
 

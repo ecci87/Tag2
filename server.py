@@ -88,7 +88,7 @@ from tag2_images import (
     _is_image_path,
     _is_mask_sidecar_path,
     _is_video_path,
-    _list_video_mask_paths,
+    _all_video_masks,
     _load_oriented_image,
     _normalize_crop_rect,
     _normalize_exif_bytes,
@@ -1496,7 +1496,7 @@ async def enforce_remote_http_policy(request: Request, call_next):
         "/api/list-images", "/api/sample-checks", "/api/sample-checks/repair", "/api/crop/variant", "/api/section/rename", "/api/section/delete", "/api/group/delete"
     )
     role = request.query_params.get("role", "weight") if path.startswith("/api/mask") else "weight"
-    if role not in ("weight", "detail", "guard"):
+    if role not in ("weight", "detail", "guard", "preserve"):
         return PlainTextResponse("Unknown mask role", status_code=400)
     selection = {}
     if path.startswith(("/api/caption", "/api/auto-caption", "/api/references")) or path == "/api/crop/variant":
@@ -2625,7 +2625,7 @@ def _prepare_clone_plan(source_folder: str, requested_name: str, image_paths: li
                 if mask_path.exists():
                     copy_items.append((mask_path, target_path / mask_path.name))
             elif _is_video_path(str(image_path)):
-                for mask_path in _list_video_mask_paths(str(image_path)):
+                for mask_path in _all_video_masks(str(image_path)):
                     copy_items.append((mask_path, target_path / mask_path.name))
     else:
         for entry in sorted(source_path.iterdir(), key=lambda item: item.name.lower()):
@@ -3126,7 +3126,7 @@ def _build_move_artifacts_for_media(source_path: Path, target_path: Path, image_
         if isinstance(image_crops, dict):
             crop_state = copy.deepcopy(image_crops.get(_normalize_image_key(str(source_path))))
     elif _is_video_path(str(source_path)):
-        for mask_path in _list_video_mask_paths(str(source_path)):
+        for mask_path in _all_video_masks(str(source_path)):
             artifacts.append({
                 "source": mask_path,
                 "target": target_path.parent / mask_path.name.replace(source_path.name, target_path.name, 1),
@@ -3326,6 +3326,8 @@ async def get_mask(
 
     if not _is_video_path(path):
         raise HTTPException(status_code=400, detail="Mask editing is only available for image and video files")
+    if mask_role.get() not in ("weight", "preserve"):
+        raise HTTPException(400, "Video masks support Weight and Preserve")
     if frame_index is None:
         raise HTTPException(status_code=400, detail="Frame index is required for video mask editing")
 
@@ -3338,7 +3340,7 @@ async def get_mask(
         raise HTTPException(status_code=503, detail="Could not determine video dimensions")
 
     info = await loop.run_in_executor(
-        executor,
+        executor, copy_context().run,
         _write_default_video_mask if ensure else _get_video_mask_frame_info,
         path,
         int(frame_index),
@@ -3376,6 +3378,8 @@ async def get_mask_image(
 
     if not _is_video_path(path):
         raise HTTPException(status_code=400, detail="Mask editing is only available for image and video files")
+    if mask_role.get() not in ("weight", "preserve"):
+        raise HTTPException(400, "Video masks support Weight and Preserve")
     if frame_index is None:
         raise HTTPException(status_code=400, detail="Frame index is required for video mask editing")
 
@@ -3388,7 +3392,7 @@ async def get_mask_image(
         raise HTTPException(status_code=503, detail="Could not determine video dimensions")
 
     info = await loop.run_in_executor(
-        executor,
+        executor, copy_context().run,
         _write_default_video_mask if ensure else _get_video_mask_frame_info,
         path,
         int(frame_index),
@@ -3437,7 +3441,7 @@ async def save_mask(
         image_height = int(video_info.get("height") or 0)
         if image_width <= 0 or image_height <= 0:
             raise HTTPException(status_code=503, detail="Could not determine video dimensions")
-        info = await loop.run_in_executor(executor, _save_video_mask, target_path, int(frame_index), mask_bytes, image_width, image_height)
+        info = await loop.run_in_executor(executor, copy_context().run, _save_video_mask, target_path, int(frame_index), mask_bytes, image_width, image_height)
         info["media_type"] = "video"
         return {"ok": True, **info}
     except HTTPException:
@@ -3563,7 +3567,7 @@ async def delete_images(data: BatchDeleteImagesRequest):
         caption_path = _get_caption_path(normalized_path)
         metadata_path = _get_metadata_path(normalized_path)
         mask_path = _get_image_mask_path(normalized_path) if _is_image_path(normalized_path) else None
-        video_mask_paths = _list_video_mask_paths(normalized_path) if _is_video_path(normalized_path) else []
+        video_mask_paths = list(_all_video_masks(normalized_path)) if _is_video_path(normalized_path) else []
         backup_path = _get_crop_backup_path(normalized_path) if _is_image_path(normalized_path) else ""
 
         try:

@@ -133,12 +133,21 @@
   padding:5px 8px; min-width:0;
 }
 #mask-roles button { cursor:pointer; font-weight:600; flex:1; }
+#mask-roles button[data-mask-role] { padding-inline:2px; min-width:0; }
+#mask-roles button[data-mask-role="preserve"] { flex:1.28; }
+#mask-roles button[hidden] { display:none; }
 #mask-roles button[aria-pressed=true] { background:var(--accent2); color:#1e1e2e; border-color:var(--accent2); }
 #mask-roles button:hover:not(:disabled) { border-color:var(--accent); }
 #mask-roles button:disabled { opacity:.65; cursor:default; }
 #mask-role-note { margin-top:6px; line-height:1.35; }
 #mask-expand summary { cursor:pointer; margin:5px 0; color:var(--accent); }
 #mask-expand input { display:block; width:70px; margin-top:4px; }
+#preserve-preview { font-size:11px; color:var(--fg-dim); line-height:1.4; }
+#preserve-preview summary { color:var(--accent); cursor:pointer; }
+#preserve-preview > div { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin:5px 0; }
+#preserve-preview label { min-width:0; }
+#preserve-preview input { width:100%; padding:3px; border-radius:4px; background:var(--bg);
+  color:var(--fg); border:1px solid var(--border); }
 #mask-editor-title-row {
   display: flex;
   align-items: center;

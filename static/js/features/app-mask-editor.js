@@ -37,7 +37,7 @@ function drawContourGuide(image) {
 
 function syncContourGuide() {
   const editor = state.maskEditor;
-  const show = contourToggle.checked && isMaskEditorMaskMode() && editor.mediaType === "image" &&
+  const show = contourToggle.checked && isMaskEditorMaskMode() && (editor.mediaType === "image" || editor.videoSnapshotUrl) &&
     !editor.loading && editor.path === state.previewPath && previewImg.complete && previewImg.naturalWidth;
   contourGuide.hidden = !show;
   if (!show) {
@@ -58,25 +58,31 @@ previewImg.addEventListener("load", () => { contourSource = ""; syncContourGuide
 const maskRoleNotes = {
   weight: "White allows learning. Black blocks all loss terms.",
   detail: "White marks detail to emphasize and excludes it from teacher preservation.",
-  guard: "White excludes a larger area from teacher preservation."
+  guard: "White excludes a larger area from teacher preservation.",
+  preserve: "With a fixed LoRA teacher, white replaces target loss with a sigma-dependent match. At low noise it only blocks the target."
 };
 function renderMaskRoles() {
   const editor = state.maskEditor;
-  maskRoles.hidden = !isMaskEditorMaskMode() || editor.mediaType !== "image";
+  maskRoles.hidden = !isMaskEditorMaskMode();
   if (maskRoles.hidden) return;
-  const busy = editor.loading || editor.saving || editor.painting || editor.switchingRole;
+  const video = editor.mediaType === "video";
+  const busy = editor.loading || editor.saving || editor.painting || editor.switchingRole || editor.switchingKeyframe;
   for (const button of maskRoles.querySelectorAll("[data-mask-role]")) {
+    button.hidden = video && !["weight", "preserve"].includes(button.dataset.maskRole);
     button.setAttribute("aria-pressed", String(button.dataset.maskRole === editor.role));
     button.disabled = !!busy;
   }
-  $("#mask-role-note").textContent = maskRoleNotes[editor.role] + (editor.dirty ? " Switching saves changes." : "");
-  $("#mask-expand").hidden = editor.role === "weight" || shouldUseBatchMaskSave();
+  const hint = video && editor.role === "preserve"
+    ? " Edit the previous key or use + here. Training blends between keys." : "";
+  $("#mask-role-note").textContent = maskRoleNotes[editor.role] + hint + (editor.dirty ? " Switching saves changes." : "");
+  $("#mask-expand").hidden = !["detail", "guard"].includes(editor.role) || shouldUseBatchMaskSave();
   $("#mask-build-guard").disabled = !!busy;
 }
 
 async function switchMaskRole(role, generate = false) {
   const editor = state.maskEditor, path = editor.path;
-  if (!isMaskEditorMaskMode() || editor.mediaType !== "image" || !path ||
+  if (!isMaskEditorMaskMode() || !path || editor.switchingKeyframe ||
+      (editor.mediaType === "video" && !["weight", "preserve"].includes(role)) ||
       editor.loading || editor.saving || editor.painting || editor.switchingRole ||
       (!generate && editor.role === role) || (generate && shouldUseBatchMaskSave())) return;
   const current = () => isMaskEditorMaskMode() && editor.path === path && state.previewPath === path;
@@ -87,6 +93,11 @@ async function switchMaskRole(role, generate = false) {
     if (!current()) return;
     editor.loading = true;
     renderMaskEditorUi();
+    if (editor.mediaType === "video") {
+      await loadVideoMaskEditorForPath(path, {role});
+      statusBar.textContent = "Editing " + role + " at " + formatVideoMaskFrameHint(editor.frameIndex, path);
+      return;
+    }
     if (generate) {
       const info = await fetchMaskMetadata(path, false, {role});
       if (!current() || (info.exists && !confirm("Replace this target’s Guard mask?"))) return;
@@ -346,8 +357,12 @@ function getEffectiveVideoMaskFps(path = state.previewPath) {
   return Math.max(1, profileFps || 24);
 }
 
+function videoKeyframeField() {
+  return state.maskEditor.role === "preserve" ? "preserve_keyframes" : "mask_keyframes";
+}
+
 function getVideoMaskKeyframes(path = state.previewPath) {
-  const keyframes = getCurrentVideoMeta(path)?.mask_keyframes;
+  const keyframes = getCurrentVideoMeta(path)?.[videoKeyframeField()];
   if (!Array.isArray(keyframes)) return [];
   return [...new Set(keyframes.map((value) => Math.max(0, Number.parseInt(value, 10) || 0)))].sort((a, b) => a - b);
 }
@@ -357,7 +372,7 @@ function setVideoMaskKeyframes(path, keyframes) {
   if (!state.videoMeta[path]) {
     state.videoMeta[path] = {};
   }
-  state.videoMeta[path].mask_keyframes = getVideoMaskKeyframesFromValues(keyframes);
+  state.videoMeta[path][videoKeyframeField()] = getVideoMaskKeyframesFromValues(keyframes);
 }
 
 function getVideoMaskKeyframesFromValues(keyframes) {
@@ -381,6 +396,7 @@ function getResolvedVideoMaskKeyframeForFrame(path, requestedFrameIndex, options
     resolvedFrameIndex = keyframe;
   }
   if (resolvedFrameIndex == null && fallbackToCurrent && state.maskEditor.mediaType === "video" && state.maskEditor.path === path) {
+    if (state.maskEditor.role === "preserve") return normalizedRequestedFrameIndex;
     return state.maskEditor.frameIndex;
   }
   return resolvedFrameIndex;
@@ -960,6 +976,23 @@ function previewNoiseWeights() {
   return {signalScale:1-sigma, noiseScale:sigma};
 }
 
+function updatePreservePreview() {
+  const panel = $("#preserve-preview");
+  panel.hidden = !isMaskEditorMaskMode() || state.maskEditor.role !== "preserve";
+  if (panel.hidden) return;
+  const [strength, min, fade] = Array.from(panel.querySelectorAll("input"), input => input.valueAsNumber);
+  const label = $("#preserve-status");
+  if (!(strength > 0 && min >= 0 && fade >= 0 && min + fade <= 1)) {
+    label.textContent = "Check strength and Min σ + Fade in ≤ 1";
+    return;
+  }
+  const sigma = previewNoiseWeights().noiseScale;
+  const gain = sigma < min ? 0 : fade ? clamp((sigma-min)/fade, 0, 1) : 1;
+  label.textContent = "White · σ " + sigma.toFixed(3) + " · " +
+    (gain ? "Teacher ×" + (strength * gain).toFixed(3) : "Ignore target");
+}
+$("#preserve-preview").addEventListener("input", updatePreservePreview);
+
 function updateH3PreviewGuide() {
   const editor = state.maskEditor;
   const show = h3ImagePreview() && isMaskEditorMaskMode();
@@ -1061,6 +1094,7 @@ function updateMaskControlLabels() {
   maskLatentNoiseLabel.textContent = h3ImagePreview() && state.maskEditor.previewHead != null
     ? "H" + state.maskEditor.previewHead : `t=${latentNoiseTimestep}`;
   updateH3PreviewGuide();
+  updatePreservePreview();
   if (imageMode) {
     maskResetBtn.textContent = "Reset Image";
     maskResetBtn.title = "Restore the image edit overlay to the original image";
@@ -1559,7 +1593,7 @@ function redoMaskEdit() {
 }
 
 function applyMaskViewMode() {
-  const region = ["detail", "guard"].includes(state.maskEditor.role);
+  const region = ["detail", "guard", "preserve"].includes(state.maskEditor.role);
   for (const canvas of [previewMaskCanvas, previewLatentMaskCanvas]) {
     canvas.toggleAttribute("data-region", region);
   }
@@ -2264,12 +2298,14 @@ async function loadImageMaskEditorForPath(path, options = {}) {
 }
 
 async function loadVideoMaskEditorForPath(path, options = {}) {
-  const { createNew = false, requestedFrameIndex: requestedFrameIndexOption = null } = options;
+  const { createNew = false, requestedFrameIndex: requestedFrameIndexOption = null,
+    role = state.maskEditor.role || "weight" } = options;
   const requestedFrameIndex = requestedFrameIndexOption == null
     ? getCurrentVideoMaskFrameIndex(path)
     : Math.max(0, Number.parseInt(requestedFrameIndexOption, 10) || 0);
   await captureCurrentPreviewVideoFrameSnapshot(path);
-  const maskInfo = await fetchMaskMetadata(path, true, { frameIndex: requestedFrameIndex, createNew });
+  const ensure = createNew || role === "weight";
+  const maskInfo = await fetchMaskMetadata(path, ensure, { role, frameIndex: requestedFrameIndex, createNew });
   const sourceWidth = Math.max(1, Number(maskInfo.image_width || imgNatW || 1));
   const sourceHeight = Math.max(1, Number(maskInfo.image_height || imgNatH || 1));
   const workingSize = getCappedEditorDimensions(sourceWidth, sourceHeight);
@@ -2277,23 +2313,29 @@ async function loadVideoMaskEditorForPath(path, options = {}) {
   const imageHeight = workingSize.height;
   const previewScaleX = imageWidth / Math.max(1, imgNatW || imageWidth);
   const previewScaleY = imageHeight / Math.max(1, imgNatH || imageHeight);
-  const image = await loadMaskImage(buildImageApiUrl("mask/image", path, {
-    ensure: true,
+  const image = maskInfo.exists ? await loadMaskImage(buildImageApiUrl("mask/image", path, {
+    role, ensure,
     frame_index: maskInfo.frame_index,
     create_new: createNew,
     mask_v: maskInfo.mtime || Date.now(),
-  }));
+  })) : null;
+  if (!state.maskEditor.active || state.previewPath !== path) throw new Error("Video selection changed");
 
   previewMaskCanvas.width = imageWidth;
   previewMaskCanvas.height = imageHeight;
   const ctx = previewMaskCanvas.getContext("2d");
   ctx.clearRect(0, 0, imageWidth, imageHeight);
-  ctx.drawImage(image, 0, 0, imageWidth, imageHeight);
+  if (image) ctx.drawImage(image, 0, 0, imageWidth, imageHeight);
+  else {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, imageWidth, imageHeight);
+  }
 
+  state.maskEditor.role = role;
   state.maskEditor.mode = "mask";
   state.maskEditor.path = path;
   state.maskEditor.mediaType = "video";
-  state.maskEditor.frameIndex = Number(maskInfo.frame_index || requestedFrameIndex || 0);
+  state.maskEditor.frameIndex = Number(maskInfo.frame_index ?? requestedFrameIndex);
   state.maskEditor.requestedFrameIndex = Number(maskInfo.requested_frame_index || requestedFrameIndex || 0);
   state.maskEditor.sourceFrameIndex = maskInfo.source_frame_index == null ? null : Number(maskInfo.source_frame_index || 0);
   state.maskEditor.switchingKeyframe = false;
@@ -2310,7 +2352,7 @@ async function loadVideoMaskEditorForPath(path, options = {}) {
   resetMaskHistory();
   updateMaskSignalProbeStats();
   setVideoMaskKeyframes(path, maskInfo.keyframes || []);
-  setImageMaskPresence(path, true, maskInfo.mtime || Date.now(), maskInfo.mask_count);
+  if (role === "weight") setImageMaskPresence(path, true, maskInfo.mtime || Date.now(), maskInfo.mask_count);
   applyMaskCanvasTransform();
   applyMaskLatentPreviewTransform();
   renderMaskEditorUi();

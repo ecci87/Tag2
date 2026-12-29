@@ -3,12 +3,13 @@ from contextvars import ContextVar
 from pathlib import Path
 
 PROFILES = ("zib", "zit", "mmh3i")
+REGION_ROLES = ("detail", "guard", "preserve")
 active_profile = ContextVar("tag2_profile", default="")
 mask_role = ContextVar("mask_role", default="weight")
 
 
 def region_file(media, role, *, write=False, profile=None):
-    if role not in ("detail", "guard"):
+    if role not in REGION_ROLES:
         raise ValueError("Invalid region role")
     media = Path(media)
     profile = (active_profile.get() or "shared") if profile is None else profile
@@ -55,7 +56,7 @@ def profile_artifacts(source, target, *, include_missing=False):
             if include_missing or path.is_file():
                 yield path, profile_file(target, profile, suffix)
     for profile in ("shared", *PROFILES):
-        for role in ("detail", "guard"):
+        for role in REGION_ROLES:
             path = source.parent / ".tag2" / profile / f"{source.name}.{role}.png"
             if include_missing or path.is_file():
                 yield path, target.parent / ".tag2" / profile / f"{target.name}.{role}.png"

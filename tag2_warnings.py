@@ -179,7 +179,7 @@ def inspect_sample(path: Path):
                 expected = {f"<Picture {i}>" for i in range(1, len(refs)+1)}
                 if tags != expected:
                     add("Picture number", label + f"Expected {sorted(expected)}. Found {sorted(tags)}.", caption if index == 1 else sidecar)
-        for role in ("detail", "guard"):
+        for role in ("detail", "guard", "preserve"):
             mask = region_file(path, role)
             if mask.is_file():
                 info = image_info(mask, mask=True)
