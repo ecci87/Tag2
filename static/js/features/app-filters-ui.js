@@ -115,6 +115,7 @@ function buildActiveFilterSummary() {
   }
 
   const metaHas = [];
+  if (state.activeMetaFilters.issues) metaHas.push("sample warnings or review notes");
   const metaMissing = [];
   if (state.activeMetaFilters.aspectState === "has") metaHas.push("AR warning");
   if (state.activeMetaFilters.aspectState === "missing") metaMissing.push("AR warning");
@@ -154,7 +155,7 @@ function buildActiveFilterSummary() {
 }
 
 function getActiveMetaFilterCount() {
-  let count = 0;
+  let count = Number(!!state.activeMetaFilters.issues) + Number(!!state.activeMetaFilters.references);
   if (state.activeMetaFilters.aspectState !== "any") count += 1;
   if (state.activeMetaFilters.maskState !== "any") count += 1;
   if (state.activeMetaFilters.captionState !== "any") count += 1;
@@ -226,6 +227,8 @@ function captionDataAffectsVisibleFilters() {
 
 function imageMatchesMetaFilters(image) {
   if (!image) return false;
+  if (state.activeMetaFilters.references && !image.sampleCheck?.reference_count) return false;
+  if (state.activeMetaFilters.issues && !sampleIssues(image).length) return false;
   const hasCaption = getCaptionPresenceForFiltering(image);
   if (state.activeMetaFilters.aspectState === "has" && imageConformsToAspectRatios(image)) {
     return false;
@@ -280,7 +283,7 @@ function getVisibleImageIndexByPath(path) {
 
 async function fetchCaptionsBulk(paths, sentences = getAllConfiguredSentences()) {
   if (!Array.isArray(paths) || paths.length === 0) return {};
-  const resp = await fetch("/api/captions/bulk", {
+  const resp = await profileFetch("/api/captions/bulk", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -297,7 +300,7 @@ async function fetchCaptionsBulk(paths, sentences = getAllConfiguredSentences())
 
 async function fetchMetadataBulk(paths) {
   if (!Array.isArray(paths) || paths.length === 0) return {};
-  const resp = await fetch("/api/media/meta/bulk", {
+  const resp = await profileFetch("/api/media/meta/bulk", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ paths }),
@@ -374,6 +377,7 @@ function refreshGridForActiveFilters() {
 }
 
 function renderFilterActions() {
+  renderSampleFilter();
   const hasFilters = hasAnyActiveFilters();
   const filterCount = getActiveFilterCount();
   const filterSummary = buildActiveFilterSummary();
@@ -415,6 +419,9 @@ function clearSentenceFilters() {
   const preferredPath = state.previewPath || state.lastClickedPath || [...state.selectedPaths][0] || null;
   const previousScrollTop = fileGridContainer.scrollTop;
   state.activeSentenceFilters.clear();
+  state.activeMetaFilters.issues = false;
+  state.activeMetaFilters.references = false;
+  syncReferenceFilter();
   state.activeMetaFilters.aspectState = "any";
   state.activeMetaFilters.maskState = "any";
   state.activeMetaFilters.captionState = "any";

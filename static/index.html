@@ -5,9 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Image Captioning Tool</title>
 <link rel="stylesheet" href="/static/css/app-shell.css?v=20260521a">
+<link rel="stylesheet" href="/static/css/sample-warnings.css">
 <link rel="stylesheet" href="/static/css/app-preview.css?v=20260419b">
 <link rel="stylesheet" href="/static/css/app-captions.css?v=20260525d">
 <link rel="stylesheet" href="/static/css/app-dialogs.css?v=20260522a">
+<link rel="stylesheet" href="/static/css/references.css">
 </head>
 <body>
 <div id="error-toast" role="alert" aria-live="assertive">
@@ -64,11 +66,25 @@
       <div class="panel-header">
         <div class="panel-header-top">
           <span id="file-count">No media files</span>
+          <button type="button" id="sample-check-filter" class="filter-chip" aria-pressed="false" disabled>0 flagged</button>
+        </div>
+        <div class="sample-check-controls">
+          <label for="sample-check-mode">Target</label>
+          <select id="sample-check-mode" aria-label="Target model for annotations, checks and latent preview" title="Shared edits the original sidecars. Named profiles inherit them until you save an override.">
+            <option value="">Shared</option>
+            <option value="mmh3i">MMH3 Image</option>
+            <option value="zib">Z-Image Base</option>
+            <option value="zit">Z-Image Turbo</option>
+          </select>
+          <button type="button" id="sample-report-btn" title="Load dataset-preflight.txt from AI Toolkit">Report…</button>
+          <div id="target-scope"></div>
+          <input type="file" id="sample-check-file" accept=".txt" hidden>
         </div>
         <div class="panel-header-actions">
           <div id="filter-chip-row">
             <button id="filter-ar-btn" class="filter-chip" type="button" title="Show only images with the AR warning badge">AR</button>
             <button id="filter-mask-btn" class="filter-chip" type="button" title="Show only images that have a mask sidecar">M</button>
+            <button id="ref-filter" class="filter-chip" type="button" title="Only targets with references" aria-pressed="false">REF</button>
             <button id="filter-txt-btn" class="filter-chip" type="button" title="Show only images that have a txt caption file">TXT</button>
             <span class="filter-chip-divider" aria-hidden="true"></span>
             <button id="prompt-preview-grid-toggle-btn" class="filter-chip" type="button" title="Show prompt preview thumbnails beside source thumbnails when available" aria-pressed="false">PV</button>
@@ -112,6 +128,22 @@
           <div id="mask-editor-title-row">
             <span id="mask-editor-title">Mask</span>
             <span id="mask-editor-status">50%</span>
+          </div>
+          <div id="mask-roles" hidden>
+            <div role="group" aria-label="Target mask">
+              <button type="button" data-mask-role="weight" title="Training weight">Weight</button>
+              <button type="button" data-mask-role="detail" title="Local detail emphasis">Detail</button>
+              <button type="button" data-mask-role="guard" title="Exclude from teacher preservation">Guard</button>
+            </div>
+            <div id="mask-role-note"></div>
+            <details id="mask-expand">
+              <summary>Detail → Guard</summary>
+              <div>
+                <label>Expand (px)<input id="mask-expand-radius" type="number" min="0" max="128" value="8"></label>
+                <label>Feather (px)<input id="mask-expand-feather" type="number" min="0" max="128" value="3"></label>
+                <button id="mask-build-guard" type="button">Build</button>
+              </div>
+            </details>
           </div>
           <label class="mask-editor-field" for="mask-brush-size">
             <span>Size</span>
@@ -189,6 +221,7 @@
             <div class="crop-edge" data-handle="s"></div>
             <div class="crop-edge" data-handle="w"></div>
           </div>
+          <button id="crop-variant-btn" type="button" hidden>Save as variant…</button>
           <button id="crop-apply-btn" type="button">Apply</button>
           <button id="crop-cancel-btn" type="button">Cancel</button>
           <button id="crop-remove-btn" type="button">Remove Crop</button>
@@ -280,6 +313,17 @@
           </label>
         </div>
       </div>
+      <section id="refs" hidden aria-label="Sample references">
+        <div class="refs-row">
+          <strong id="refs-title">References</strong>
+          <button type="button" id="ref-library">Library</button>
+          <button type="button" id="ref-compare">Compare</button>
+
+        </div>
+        <div id="ref-strip"></div>
+        <input type="file" id="ref-files" hidden multiple accept="image/png,image/jpeg,image/webp">
+        <div id="refs-status" role="status"></div>
+      </section>
       <div id="right-panel-content">
         <div id="captions-editor-panel" class="right-panel-mode-panel active" role="tabpanel" aria-labelledby="captions-tab-btn">
           <div id="captions-section">
@@ -333,6 +377,29 @@
               <span>Max t</span>
               <input id="metadata-max-t-input" type="number" step="1" placeholder="Not set" inputmode="numeric" disabled>
             </label>
+            <label class="metadata-field">
+              <span>Origin ID</span>
+              <input id="metadata-origin_id" type="text" disabled>
+            </label>
+            <label class="metadata-field">
+              <span>Split</span>
+              <input id="metadata-split" type="text" disabled>
+            </label>
+            <label class="metadata-field">
+              <span>Scale</span>
+              <input id="metadata-scale_label" type="text" disabled>
+            </label>
+            <label class="metadata-field">
+              <span>Detail visibility</span>
+              <select id="metadata-detail_visible" disabled>
+                <option value="">Default</option><option value="true">Visible</option><option value="false">Hidden</option>
+              </select>
+            </label>
+            <label class="metadata-field metadata-field-wide">
+              <span>Concepts (comma separated)</span>
+              <input id="metadata-concepts" type="text" disabled>
+            </label>
+            <span class="metadata-field-help metadata-field-wide">Keep variants of one origin in one split. Sampling Frequency 0 makes the file reference-only.</span>
             <label class="metadata-field metadata-field-wide">
               <span>Caption Dropout Caption</span>
               <div id="metadata-caption-dropout-editor" class="metadata-inline-editor">
@@ -346,6 +413,7 @@
               <span>Enable Caption Dropout For This Sample</span>
             </label>
           </div>
+          <div id="sample-noise-guide" hidden></div>
           <div class="metadata-editor-guidance" role="note" aria-label="Metadata usage hints">
             <p><strong>Reminder:</strong> <code>Min t</code> and <code>Max t</code> limit which timesteps a sample can use. Keep <code>Min t</code> less than or equal to <code>Max t</code>.</p>
             <p><strong>Lower Max t</strong> when the image has a hard-to-reproduce composition, pose, framing, or scene layout. This keeps the model from learning to invent that exact structure and shifts the learning signal more toward the details the sample provides.</p>
@@ -354,7 +422,9 @@
           </div>
           <div class="metadata-editor-actions">
             <button id="metadata-cancel-btn" type="button" disabled>Discard Changes</button>
-            <button id="metadata-save-btn" type="button" disabled>Save Metadata</button>
+            <button id="metadata-save-btn" class="generate-btn generate-btn-compact" type="button" disabled>
+              <span class="btn-content"><span class="btn-label">Save Metadata</span></span>
+            </button>
           </div>
         </div>
       </div>
@@ -387,9 +457,20 @@
         <button class="settings-tab-btn active" id="settings-tab-auto-captioning" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-auto-captioning" data-settings-tab="auto-captioning">Auto Captioning</button>
         <button class="settings-tab-btn" id="settings-tab-server" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-server" data-settings-tab="server">Server Settings</button>
         <button class="settings-tab-btn" id="settings-tab-video-training" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-video-training" data-settings-tab="video-training">Video Training</button>
+        <button class="settings-tab-btn" id="settings-tab-warnings" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-warnings" data-settings-tab="warnings">Warnings</button>
         <button class="settings-tab-btn" id="settings-tab-editing" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-editing" data-settings-tab="editing">Editing</button>
       </div>
       <div id="settings-panels">
+        <section class="settings-panel" id="settings-panel-warnings" role="tabpanel" aria-labelledby="settings-tab-warnings" data-settings-panel="warnings" hidden>
+          <div class="warning-toolbar">
+            <input id="warning-search" type="search" placeholder="Find a warning…" aria-label="Find a warning">
+            <span id="warning-count" aria-live="polite"></span>
+            <button type="button" id="warnings-all">Enable all</button>
+            <button type="button" id="warnings-none">Disable all</button>
+          </div>
+          <div class="warning-help">Choose which issues appear on badges and in the flagged filter for all targets. Items marked TXT come from AI Toolkit reports. Training checks stay unchanged.</div>
+          <div id="warning-options"></div>
+        </section>
         <section class="settings-panel active" id="settings-panel-auto-captioning" role="tabpanel" aria-labelledby="settings-tab-auto-captioning" data-settings-panel="auto-captioning">
           <div class="settings-grid">
             <div class="settings-field">
@@ -592,17 +673,25 @@
   </div>
 </div>
 
-<script defer src="/static/js/app-shared.js?v=20260525d"></script>
+<script defer src="/static/js/app-shared.js?v=20260920a"></script>
 <script defer src="/static/js/features/app-file-actions.js?v=20260522a"></script>
 <script defer src="/static/js/features/app-caption-data.js?v=20260525d"></script>
 <script defer src="/static/js/features/app-filters-ui.js?v=20260426a"></script>
 <script defer src="/static/js/features/app-mask-editor.js?v=20260525f"></script>
 <script defer src="/static/js/features/app-media-workspace.js?v=20260521a"></script>
-<script defer src="/static/js/features/app-settings.js?v=20260428a"></script>
+<script defer src="/static/js/features/app-settings.js?v=20260920a"></script>
 <script defer src="/static/js/features/app-preview-tools.js?v=20260521a"></script>
 <script defer src="/static/js/features/app-media-playback.js?v=20260521a"></script>
+<aside id="sample-check-details" role="dialog" aria-label="Sample issues" hidden></aside>
+<script defer src="/static/js/features/app-sample-warnings.js"></script>
 <script defer src="/static/js/features/app-browser.js?v=20260525d"></script>
-<script defer src="/static/js/features/app-caption-editor.js?v=20260525d"></script>
-<script defer src="/static/js/app-init.js?v=20260525d"></script>
+<script defer src="/static/js/features/app-caption-editor.js?v=20260920a"></script>
+<dialog id="ref-dialog">
+  <header class="refs-row"><strong id="ref-heading"></strong><button id="ref-close" type="button" aria-label="Close">Close</button></header>
+  <div id="ref-body"></div>
+  <div id="ref-feedback" role="status"></div>
+</dialog>
+<script defer src="/static/js/features/app-references.js"></script>
+<script defer src="/static/js/app-init.js?v=20260920a"></script>
 </body>
 </html>

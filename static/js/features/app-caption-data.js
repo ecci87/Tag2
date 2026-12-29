@@ -358,8 +358,11 @@ function normalizeMetadataCacheEntry(metadata) {
   if (samplingFrequency !== null && samplingFrequency >= 0) {
     normalized.sampling_frequency = samplingFrequency;
   }
-  normalized.caption_dropout_enabled = captionDropoutEnabled;
+  normalized.caption_dropout_enabled = metadata?.caption_dropout_enabled == null ? null : captionDropoutEnabled;
   normalized.caption_dropout_caption = captionDropoutCaption;
+  for (const key of ["origin_id", "split", "scale_label", "detail_visible", "concepts"]) {
+    normalized[key] = metadata?.[key] ?? null;
+  }
   return normalized;
 }
 
@@ -431,6 +434,16 @@ function getMetadataFieldDefinitions() {
       input: metadataMaxTInput,
       parse: () => parseIntegerMetadataInput(metadataMaxTInput, "Max t"),
     },
+    ...["origin_id", "split", "scale_label", "concepts", "detail_visible"].map(key => {
+      const input = $("#metadata-" + key);
+      return {key, input, parse: () => {
+        const value = input.value.trim();
+        if (!value) return null;
+        if (key === "concepts") return value.split(",").map(s => s.trim()).filter(Boolean);
+        if (key === "detail_visible") return value === "true";
+        return value;
+      }};
+    }),
   ];
 }
 
@@ -448,7 +461,8 @@ function setMetadataCheckboxState(checked, indeterminate = false) {
 
 function formatMetadataFieldValue(fieldName, value) {
   if (value === null || value === undefined || value === "") return "";
-  return fieldName === "sampling_frequency" ? `${value}` : `${Math.trunc(value)}`;
+  if (Array.isArray(value)) return value.join(", ");
+  return String(value);
 }
 
 function parseIntegerMetadataInput(inputEl, label) {
@@ -545,6 +559,7 @@ function initializeMetadataEditorTracking() {
 }
 
 function updateMetadataEditorDirtyState() {
+  queueMicrotask(updateProfileNoiseGuide);
   if (!state.metadataEditorBaseline || state.selectedPaths.size === 0) {
     state.metadataEditorDirty = false;
     updateMetadataCancelButtonState();
@@ -602,6 +617,8 @@ function syncMetadataCaptionDropoutHighlightState() {
 }
 
 function renderMetadataEditor(options = {}) {
+  queueMicrotask(updateProfileNoiseGuide);
+  queueMicrotask(refreshReferences);
   const { preserveInputs = false } = options;
   const selectedPaths = [...state.selectedPaths];
   const isSingle = selectedPaths.length === 1;
@@ -627,7 +644,7 @@ function renderMetadataEditor(options = {}) {
   if (isSingle) {
     const path = selectedPaths[0];
     metadataEditorSummary.textContent = getFileLabel(path);
-    metadataEditorNote.textContent = "Blank fields remove those keys from this file's .meta.json sidecar. Leave Caption Dropout unchecked to disable it for this sample.";
+    metadataEditorNote.textContent = "Blank fields remove those keys from this file's .meta.json sidecar. Manage image references in the strip above.";
     if (preserveInputs) {
       updateMetadataEditorDirtyState();
       return;
@@ -699,7 +716,10 @@ function buildSingleMetadataPayload() {
   for (const field of getMetadataFieldDefinitions()) {
     metadata[field.key] = field.parse();
   }
-  metadata.caption_dropout_enabled = !!metadataCaptionDropoutEnabledInput.checked;
+  const previous = ensureMetadataCache([...state.selectedPaths][0]);
+  if (previous.caption_dropout_enabled != null || metadataCaptionDropoutEnabledInput.checked) {
+    metadata.caption_dropout_enabled = !!metadataCaptionDropoutEnabledInput.checked;
+  }
   metadata.caption_dropout_caption = parseMetadataCaptionDropoutInput();
   validateMetadataRange(metadata);
   return metadata;
@@ -716,7 +736,8 @@ function buildBatchMetadataChanges() {
     changes.caption_dropout_caption = captionDropoutCaption;
   }
   const checkboxState = getMetadataCheckboxState();
-  if (!checkboxState.indeterminate) {
+  const baseline = state.metadataEditorBaseline?.caption_dropout_enabled;
+  if (!checkboxState.indeterminate && (baseline?.indeterminate || baseline?.checked !== checkboxState.checked)) {
     changes.caption_dropout_enabled = checkboxState.checked;
   }
   validateMetadataRange(changes);

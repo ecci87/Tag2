@@ -2,7 +2,7 @@ async function loadCaptionData(path) {
   const allSentences = getAllConfiguredSentences();
   const sentencesJson = JSON.stringify(allSentences);
   try {
-    const resp = await fetch(`/api/caption?path=${encodeURIComponent(path)}&captions=${encodeURIComponent(sentencesJson)}`);
+    const resp = await profileFetch(`/api/caption?path=${encodeURIComponent(path)}&captions=${encodeURIComponent(sentencesJson)}`);
     if (resp.ok) {
       const data = await resp.json();
       const nextCaption = normalizeCaptionCacheEntry(data);
@@ -31,7 +31,7 @@ async function loadCaptionData(path) {
 
 async function loadMetadataData(path) {
   try {
-    const resp = await fetch(`/api/media/meta?path=${encodeURIComponent(path)}`);
+    const resp = await profileFetch(`/api/media/meta?path=${encodeURIComponent(path)}`);
     if (resp.ok) {
       const data = await resp.json();
       state.metadataCache[path] = normalizeMetadataCacheEntry(data);
@@ -2168,7 +2168,7 @@ async function runAutoCaptionStream({ freeTextOnly = false, targetSectionIndex =
   statusBar.textContent = getAutoCaptionStatusIntro(scope, paths.length);
 
   try {
-    const resp = await fetch("/api/auto-caption/stream", {
+    const resp = await profileFetch("/api/auto-caption/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: state.autoCaptionAbortController.signal,
@@ -2488,7 +2488,7 @@ async function processQueuedFreeTextRegions() {
   logPromptTemplate("Free-text prompt template", state.ollamaFreeTextPromptTemplate);
 
   try {
-    const resp = await fetch("/api/auto-caption/describe-region", {
+    const resp = await profileFetch("/api/auto-caption/describe-region", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
@@ -2620,7 +2620,7 @@ async function toggleSentence(sentence, wasChecked, wasPartial) {
   statusBar.textContent = "Saving...";
 
   try {
-    const resp = await fetch("/api/caption/batch-toggle", {
+    const resp = await profileFetch("/api/caption/batch-toggle", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2695,7 +2695,7 @@ async function saveMetadataForSelection(options = {}) {
 
     try {
       if (selectedPaths.length === 1) {
-        const resp = await fetch("/api/media/meta/save", {
+        const resp = await profileFetch("/api/media/meta/save", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ path: singlePath, metadata: singleMetadata }),
@@ -2705,10 +2705,11 @@ async function saveMetadataForSelection(options = {}) {
           throw new Error(data.detail || "Failed to save metadata");
         }
         state.metadataCache[singlePath] = normalizeMetadataCacheEntry(data.metadata);
+        queueSampleCheck(singlePath);
         statusBar.textContent = "Metadata saved";
         return true;
       } else {
-        const resp = await fetch("/api/media/meta/apply", {
+        const resp = await profileFetch("/api/media/meta/apply", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ paths: selectedPaths, changes: batchChanges }),
@@ -2723,6 +2724,7 @@ async function saveMetadataForSelection(options = {}) {
         for (const result of (data.results || [])) {
           if (result?.ok) {
             state.metadataCache[result.path] = normalizeMetadataCacheEntry(result.metadata);
+            queueSampleCheck(result.path);
             updatedCount += 1;
           } else if (result?.path || result?.error) {
             errors.push(result);
@@ -3083,7 +3085,7 @@ async function saveFreeText(path) {
   const savedFreeText = String(cap.free_text || "");
   statusBar.textContent = "Saving...";
   try {
-    await fetch("/api/caption/save", {
+    const saved = await profileFetch("/api/caption/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -3092,6 +3094,7 @@ async function saveFreeText(path) {
         free_text: cap.free_text || "",
       }),
     });
+    if (!saved.ok) throw new Error("Caption save failed");
     statusBar.textContent = "Saved";
     // Update caption indicator
     const hasContent = hasEffectiveCaptionContent(cap);

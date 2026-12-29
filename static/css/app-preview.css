@@ -112,7 +112,23 @@
 #mask-editor-panel.visible {
   display: grid;
   gap: 10px;
+  max-height: calc(100% - 85px);
+  overflow: auto;
+  z-index: 8;
 }
+#mask-roles { font-size:11px; color:var(--fg-dim); }
+#mask-roles [role=group], #mask-expand > div { display:flex; gap:5px; align-items:end; }
+#mask-roles button, #mask-expand input {
+  font:inherit; border:1px solid var(--border); border-radius:6px; color:var(--fg); background:var(--bg3);
+  padding:5px 8px; min-width:0;
+}
+#mask-roles button { cursor:pointer; font-weight:600; flex:1; }
+#mask-roles button[aria-pressed=true] { background:var(--accent2); color:#1e1e2e; border-color:var(--accent2); }
+#mask-roles button:hover:not(:disabled) { border-color:var(--accent); }
+#mask-roles button:disabled { opacity:.65; cursor:default; }
+#mask-role-note { margin-top:6px; line-height:1.35; }
+#mask-expand summary { cursor:pointer; margin:5px 0; color:var(--accent); }
+#mask-expand input { display:block; width:70px; margin-top:4px; }
 #mask-editor-title-row {
   display: flex;
   align-items: center;
@@ -379,6 +395,11 @@
 .crop-edge[data-handle="w"], .crop-edge[data-handle="e"] { top: 12px; bottom: 12px; width: 12px; }
 .crop-edge[data-handle="w"] { left: -6px; cursor: ew-resize; }
 .crop-edge[data-handle="e"] { right: -6px; cursor: ew-resize; }
+#crop-variant-btn {
+  position:absolute; left:50%; bottom:54px; transform:translateX(-50%); pointer-events:auto;
+  padding:6px 12px; border:1px solid var(--accent); color:var(--accent); border-radius:8px;
+  background:var(--bg2); cursor:pointer; font-weight:600;
+}
 #crop-apply-btn {
   position: absolute; left: 50%; bottom: 16px; transform: translateX(calc(-50% - 52px));
   display: none; padding: 5px 14px; border: 1px solid rgba(166,227,161,0.35); border-radius: 8px;

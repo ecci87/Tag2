@@ -677,7 +677,7 @@ class TestVideoAPI:
     def test_get_video_meta(self, client, img_dir, monkeypatch):
         video_path = img_dir / "clip.mp4"
         video_path.write_bytes(b"fake-video-bytes")
-        monkeypatch.setattr(server, "_probe_video_info", lambda path, ffprobe_path="ffprobe": {"width": 1920, "height": 1080, "duration": 12.5, "fps": 24.0})
+        monkeypatch.setattr(server, "_probe_video_info", lambda path, ffprobe_path="ffprobe", cancel_path=None: {"width": 1920, "height": 1080, "duration": 12.5, "fps": 24.0})
 
         resp = client.get("/api/video/meta", params={"path": str(video_path)})
         assert resp.status_code == 200
@@ -693,7 +693,7 @@ class TestVideoAPI:
         video_path.write_bytes(b"fake-video-bytes")
         Image.new("L", (16, 16), color=96).save(_get_video_mask_path(str(video_path), 12))
         Image.new("L", (16, 16), color=160).save(_get_video_mask_path(str(video_path), 48))
-        monkeypatch.setattr(server, "_probe_video_info", lambda path, ffprobe_path="ffprobe": {"width": 1920, "height": 1080, "duration": 12.5, "fps": 24.0})
+        monkeypatch.setattr(server, "_probe_video_info", lambda path, ffprobe_path="ffprobe", cancel_path=None: {"width": 1920, "height": 1080, "duration": 12.5, "fps": 24.0})
 
         resp = client.get("/api/video/meta", params={"path": str(video_path)})
 
@@ -1795,6 +1795,7 @@ class TestMetadataAPI:
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
         assert server._read_metadata_file(single_image) == {
+            "caption_dropout_enabled": False,
             "caption_dropout_caption": "concept portrait of [trigger]",
         }
 

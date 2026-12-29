@@ -18,7 +18,9 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
+
+from tag2_profiles import PROFILES, active_profile, profile_file, sidecar, region_file, mask_role
 
 try:
     import piexif
@@ -107,7 +109,15 @@ def _is_video_mask_sidecar_path(path_value: str) -> bool:
 
 def _get_image_mask_path(image_path: str) -> Path:
     """Build the mask sidecar path for an image file."""
-    return Path(f"{image_path}{IMAGE_MASK_SIDECAR_SUFFIX}")
+    if mask_role.get() != "weight":
+        return region_file(image_path, mask_role.get())
+    shared = Path(f"{image_path}{IMAGE_MASK_SIDECAR_SUFFIX}")
+    if active_profile.get():
+        # AI Toolkit also accepts the stem-only mask spelling.
+        alt = Path(image_path).with_suffix(".mask.png")
+        if alt.is_file():
+            shared = alt
+    return sidecar(image_path, ".mask.png", shared)
 
 
 def _normalize_video_mask_frame_index(frame_index: int) -> int:
@@ -341,16 +351,44 @@ def _get_image_mask_info(image_path: str) -> dict:
     return _get_mask_file_info(_get_image_mask_path(image_path))
 
 
+def _generate_guard_mask(target, radius, feather):
+    detail = region_file(target, "detail")
+    if not detail.is_file():
+        raise ValueError("Save a detail mask first")
+    with Image.open(detail) as raw:
+        mask = ImageOps.exif_transpose(raw).convert("L")
+    if mask.size != _get_display_image_size(str(target)):
+        raise ValueError("Detail mask size differs from target")
+    # Repeated small dilations bound the cost for large images.
+    while radius:
+        step = min(4, radius)
+        mask = mask.filter(ImageFilter.MaxFilter(2 * step + 1))
+        radius -= step
+    if feather:
+        mask = mask.filter(ImageFilter.GaussianBlur(feather))
+    buf = BytesIO()
+    mask.save(buf, "PNG")
+    return _save_mask_file(region_file(target, "guard", write=True), buf.getvalue(), *mask.size)
+
+
 def _write_default_image_mask(image_path: str, default_value: int = 128) -> dict:
     """Create or normalize a grayscale mask sidecar for an image."""
     image_width, image_height = _get_display_image_size(image_path)
-    return _write_default_mask_file(_get_image_mask_path(image_path), image_width, image_height, default_value=default_value)
+    existing = _get_image_mask_path(image_path)
+    # Opening an inherited mask must not normalize or otherwise change its shared file.
+    if active_profile.get() or mask_role.get() != "weight":
+        return {**_get_mask_file_info(existing), "image_width": image_width, "image_height": image_height, "created": False}
+    return _write_default_mask_file(existing, image_width, image_height, default_value=default_value)
 
 
 def _save_image_mask(image_path: str, mask_bytes: bytes) -> dict:
     """Persist an uploaded mask image as a normalized grayscale PNG sidecar."""
     image_width, image_height = _get_display_image_size(image_path)
-    return _save_mask_file(_get_image_mask_path(image_path), mask_bytes, image_width, image_height)
+    if mask_role.get() == "weight":
+        dest = sidecar(image_path, ".mask.png", _get_image_mask_path(image_path), write=True)
+    else:
+        dest = region_file(image_path, mask_role.get(), write=True)
+    return _save_mask_file(dest, mask_bytes, image_width, image_height)
 
 
 def _normalize_display_image_to_size(image: Image.Image, image_width: int, image_height: int) -> Image.Image:
@@ -431,11 +469,28 @@ def _load_normalized_mask_copy(mask_path: Path, image_width: int, image_height: 
 
 def _apply_crop_to_image_mask(image_path: str, crop: dict, image_width: int, image_height: int) -> bool:
     """Crop an image mask sidecar with the same rectangle as the source image."""
-    mask_path = _get_image_mask_path(image_path)
-    if not mask_path.is_file():
-        return False
+    changed = False
+    for mask_path, mask_backup_path in _all_mask_files(image_path):
+        if mask_path.is_file():
+            _crop_one_mask(mask_path, mask_backup_path, crop, image_width, image_height)
+            changed = True
+    return changed
 
-    mask_backup_path = Path(_get_crop_mask_backup_path(image_path))
+
+def _all_mask_files(image_path):
+    backup = Path(_get_crop_mask_backup_path(image_path))
+    yield Path(f"{image_path}.mask.png"), backup
+    yield Path(image_path).with_suffix(".mask.png"), backup.with_suffix(".stem.png")
+    for profile in PROFILES:
+        yield profile_file(image_path, profile, ".mask.png"), backup.with_suffix(f".{profile}.png")
+    for profile in ("shared", *PROFILES):
+        for role in ("detail", "guard"):
+            media = Path(image_path)
+            mask = media.parent / ".tag2" / profile / f"{media.name}.{role}.png"
+            yield mask, backup.with_suffix(f".{profile}.{role}.png")
+
+
+def _crop_one_mask(mask_path, mask_backup_path, crop, image_width, image_height):
     normalized_mask = _load_normalized_mask_copy(mask_path, image_width, image_height)
     try:
         if not mask_backup_path.is_file():
@@ -457,17 +512,19 @@ def _apply_crop_to_image_mask(image_path: str, crop: dict, image_width: int, ima
 
 def _restore_image_mask_from_crop_backup(image_path: str) -> bool:
     """Restore an image mask sidecar from its crop backup when available."""
-    mask_backup_path = Path(_get_crop_mask_backup_path(image_path))
-    if not mask_backup_path.is_file():
-        return False
-    shutil.copy2(mask_backup_path, _get_image_mask_path(image_path))
-    mask_backup_path.unlink(missing_ok=True)
-    return True
+    restored = False
+    for mask_path, backup in _all_mask_files(image_path):
+        if backup.is_file():
+            shutil.copy2(backup, mask_path)
+            backup.unlink(missing_ok=True)
+            restored = True
+    return restored
 
 
 def _remove_crop_mask_backup(image_path: str) -> None:
     """Delete a stored crop backup for an image mask sidecar if it exists."""
-    Path(_get_crop_mask_backup_path(image_path)).unlink(missing_ok=True)
+    for _, backup in _all_mask_files(image_path):
+        backup.unlink(missing_ok=True)
 
 
 def _clear_thumbnail_cache_for_path(image_path: str):
@@ -899,17 +956,15 @@ def _rotate_image(image_path: str, direction: str) -> dict:
     clockwise = normalized_direction == "right"
     _rotate_image_file(image_path, clockwise)
 
-    mask_path = _get_image_mask_path(image_path)
-    if mask_path.is_file():
-        _rotate_mask_file(str(mask_path), clockwise)
+    for mask_path, mask_backup in _all_mask_files(image_path):
+        if mask_path.is_file():
+            _rotate_mask_file(str(mask_path), clockwise)
+        if mask_backup.is_file():
+            _rotate_mask_file(str(mask_backup), clockwise)
 
     backup_path = _get_crop_backup_path(image_path)
     if os.path.isfile(backup_path):
         _rotate_image_file(backup_path, clockwise)
-
-    mask_backup_path = _get_crop_mask_backup_path(image_path)
-    if os.path.isfile(mask_backup_path):
-        _rotate_mask_file(mask_backup_path, clockwise)
 
     _clear_thumbnail_cache_for_path(image_path)
     return _get_image_crop(image_path)
@@ -924,17 +979,15 @@ def _flip_image(image_path: str, axis: str) -> dict:
     horizontal = normalized_axis == "horizontal"
     _flip_image_file(image_path, horizontal)
 
-    mask_path = _get_image_mask_path(image_path)
-    if mask_path.is_file():
-        _flip_mask_file(str(mask_path), horizontal)
+    for mask_path, mask_backup in _all_mask_files(image_path):
+        if mask_path.is_file():
+            _flip_mask_file(str(mask_path), horizontal)
+        if mask_backup.is_file():
+            _flip_mask_file(str(mask_backup), horizontal)
 
     backup_path = _get_crop_backup_path(image_path)
     if os.path.isfile(backup_path):
         _flip_image_file(backup_path, horizontal)
-
-    mask_backup_path = _get_crop_mask_backup_path(image_path)
-    if os.path.isfile(mask_backup_path):
-        _flip_mask_file(mask_backup_path, horizontal)
 
     _clear_thumbnail_cache_for_path(image_path)
     return _get_image_crop(image_path)

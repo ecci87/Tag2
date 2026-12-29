@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tag2_profiles import sidecar
 from tag2_sections import (
     _caption_values,
     _is_hidden_group_caption,
@@ -15,16 +16,17 @@ from tag2_sections import (
 
 def _get_caption_path(image_path: str) -> Path:
     """Get the corresponding .txt path for an image."""
-    return Path(image_path).with_suffix(".txt")
+    return sidecar(image_path, ".txt", Path(image_path).with_suffix(".txt"))
 
 
 def _read_caption_file(
     image_path: str,
     predefined_captions: list[str],
     section_headers: list[str] | None = None,
+    *, caption_path: Path | None = None,
 ) -> dict:
     """Read caption file and separate predefined captions from free text."""
-    caption_path = _get_caption_path(image_path)
+    caption_path = caption_path or _get_caption_path(image_path)
     enabled_captions: list[str] = []
     free_lines: list[str] = []
     header_set = set(section_headers or [])
@@ -124,12 +126,13 @@ def _write_caption_file(
     enabled_captions: list[str],
     free_text: str,
     sections: list[dict] | None = None,
+    *, caption_path: Path | None = None,
 ):
     """Write caption file with sectioned format."""
-    caption_path = _get_caption_path(image_path)
+    caption_path = caption_path or sidecar(image_path, ".txt", Path(image_path).with_suffix(".txt"), write=True)
     content = _build_caption_text(enabled_captions, free_text, sections)
 
     if content:
         caption_path.write_text(content + "\n", encoding="utf-8")
-    elif caption_path.exists():
+    elif caption_path.exists() or caption_path.parent != Path(image_path).parent:
         caption_path.write_text("", encoding="utf-8")

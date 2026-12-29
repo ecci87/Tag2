@@ -23,6 +23,7 @@ function bumpMaskVersion(path, version = Date.now()) {
 }
 
 function setImageMaskPresence(path, hasMask, version = null, maskCount = null) {
+  queueSampleCheck(path);
   const image = state.images.find((item) => item.path === path);
   if (image) {
     image.has_mask = !!hasMask;
@@ -58,6 +59,7 @@ function setImageMaskPresence(path, hasMask, version = null, maskCount = null) {
 
 function buildImageApiUrl(endpoint, path, extraParams = {}) {
   const params = new URLSearchParams({ path, v: String(getImageVersion(path)) });
+  if (endpoint === "mask/image" && targetProfile) params.set("tag2_profile", targetProfile);
   Object.entries(extraParams).forEach(([key, value]) => {
     params.set(key, String(value));
   });
@@ -384,6 +386,7 @@ function areImageDataEqual(leftImageData, rightImageData) {
 }
 
 function invalidateImageCaches(path) {
+  queueSampleCheck(path);
   if (previewCache.has(path)) {
     URL.revokeObjectURL(previewCache.get(path));
     previewCache.delete(path);
@@ -682,7 +685,9 @@ function updateCropButtons() {
   cropCancelBtn.classList.toggle("visible", aiRegionVisible ? overlayVisible : cropEditable && hasDraft);
   cropCancelBtn.textContent = aiRegionVisible ? "Cancel" : (videoCrop ? "Clear Crop" : "Cancel");
   cropCancelBtn.disabled = false;
-  cropApplyBtn.classList.toggle("visible", !aiRegionVisible && !videoCrop && cropEditable && hasDraft && state.cropDirty);
+  const showApply = !aiRegionVisible && !videoCrop && cropEditable && hasDraft && state.cropDirty;
+  cropApplyBtn.classList.toggle("visible", showApply);
+  $("#crop-variant-btn").hidden = !showApply || !selectedRefTarget();
   cropApplyBtn.textContent = aiRegionVisible ? (state.aiRegionPicker.loading ? "Describing..." : "Describe") : "Apply";
   cropApplyBtn.disabled = aiRegionVisible ? (!hasDraft || !!state.aiRegionPicker.loading) : false;
   rotateControls.classList.toggle("visible", !aiRegionVisible && !videoCrop && cropEditable && !hasDraft);

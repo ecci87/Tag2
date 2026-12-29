@@ -18,6 +18,7 @@ const state = {
   metadataSavePromise: null,
   activeSentenceFilters: new Map(),
   activeMetaFilters: {
+    issues: false,
     aspectState: "any",
     maskState: "any",
     captionState: "any",

@@ -31,6 +31,31 @@ Built with **FastAPI** and a single-page HTML frontend.
 - Metadata files saved as `.meta.json` alongside each media file
 - Complex filtering logic for the dataset based on the captions and other attributes
 
+## Training targets and sample checks
+
+Choose **Shared**, **Z-Image Base**, **Z-Image Turbo**, or **MMH3 Image** above the thumbnail grid. The target stays in the browser tab. Switching reloads the editor to isolate its history and caches. Shared edits the usual files. With a target selected, each image inherits its shared caption, metadata and mask independently until saved. The grid header shows which files override the shared versions. Video annotations, caption preset definitions and source pixels remain shared.
+
+For `photo.jpg`, a saved MMH3 Image override lives in `.tag2/mmh3i/photo.jpg.txt`, `.tag2/mmh3i/photo.jpg.mask.png` or `.tag2/mmh3i/photo.jpg.meta.json` beside the source. An explicitly empty caption or metadata object clears the inherited value. To resume inheritance, remove only the relevant override and reload. Include hidden `.tag2` directories when copying to Spark. Use `tag2_profile: mmh3i`, `zib` or `zit` on each matching AI Toolkit dataset. Leave the key out to train on shared files. The model architecture is configured separately.
+
+Hover or click the triangle on a thumbnail for details. Amber means a warning, pale yellow means review. Select **flagged** to filter. In **Settings → Warnings**, search by name or group and enable or disable individual warnings. Save to apply to all targets, including imported reports. This does not change preflight checks during training. Live checks use saved files and the selected image target. The MMH3 Image metadata panel also previews the six-level schedule as you type. Use **Report…** to view the YAML-specific checks from AI Toolkit's `dataset-preflight.txt` as a static snapshot. Reports match by filename and immediate parent folder across Windows and Spark. Use distinct folder names for repeated filenames. Click **Report ×** to return to live checks.
+
+## Image references and crop variants
+
+1. Select one target image. Drop PNG, JPEG or WebP files from your computer onto **References** or use **+ Add**. Tag2 copies the original bytes into `.references/` beside the target and reuses identical imports. Use **Library** to reuse them on other targets. The number under each preview counts local uses for the current profile.
+2. Drag the cards into input order or drop a file on a card to replace it. Click **Picture 1** to insert `<Picture 1>` at the cursor. Recheck the caption after reordering. **Compare** opens the target, its mask selector, the sources with individual zoom and the caption. **REF** filters the grid. Unlinking leaves library files in place.
+3. **Metadata** records the origin ID, split, scale, concepts and detail visibility. Assign one split per origin before cropping. For a variant, right-drag in the normal image preview and choose **Save as variant…** before applying the crop or leaving the image. The target and target masks use the same rectangle. Check **Crop aligned Picture …** only for pixel-aligned, same-size inputs. This creates a separate cropped copy for the active profile. All other references retain their own framing. Review the copied caption and visibility.
+4. Open **Mask** for any target, with or without references. Switching roles saves the current mask and resets undo history. All roles share the same brush, noise, grid and signal probe controls. **Weight** is the ordinary grayscale training mask. Use **Detail** for a visible region, and **Guard** to exclude an area from teacher preservation. **Detail → Guard** expands the saved detail with optional feathering in source pixels. The two optional masks live in `.tag2/shared/` or the active profile as `photo.jpg.detail.png` and `photo.jpg.guard.png`.
+
+For example, the shared file `photo.jpg.meta.json` or the active profile's `.tag2/mmh3i/photo.jpg.meta.json` can contain
+
+```json
+{"references":[".references/front-83bd.png",".references/side-5c01.jpg"],"origin_id":"scene-17","split":"train","scale_label":"medium","concepts":["vase"],"detail_visible":true}
+```
+
+Paths are relative to the **target image**, including for profile overrides. Copy both hidden folders with your dataset. Dragging a grid item or choosing a file from an external server folder links it directly. Direct links depend on the source remaining in place. A regular grid image can still be a training target. Set **Metadata → Sampling Frequency** to zero to use it only as input.
+
+In the matching AI Toolkit fork set `sample_references: true`, `sample_split: train` and batch size 1. Use `require_references: true` for edit-only datasets and set the matching `tag2_profile` when needed. The split field only filters training when the trainer is configured to use it.
+
 ## Editing And Workflow Notes
 
 - Double-click a thumbnail to reveal that file in the OS file manager.

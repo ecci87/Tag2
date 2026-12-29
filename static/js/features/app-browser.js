@@ -350,6 +350,7 @@ async function loadFolder(options = {}) {
     if (!didSaveMetadata) return;
   }
   clearFolderAutocomplete({ cancelPending: true });
+  resetSampleChecks();
   state.folder = folder;
   state.selectedPaths.clear();
   state.lastClickedIndex = -1;
@@ -375,7 +376,7 @@ async function loadFolder(options = {}) {
   statusBar.textContent = "Loading...";
 
   try {
-    const resp = await fetch(`/api/list-images?folder=${encodeURIComponent(folder)}`);
+    const resp = await profileFetch(`/api/list-images?folder=${encodeURIComponent(folder)}`);
     if (!resp.ok) { const e = await resp.json(); throw new Error(e.detail); }
     const data = await resp.json();
     state.images = data.images;
@@ -419,6 +420,8 @@ async function loadFolder(options = {}) {
     if (typeof syncFreeTextHighlightState === "function") {
       syncFreeTextHighlightState();
     }
+
+    for (const image of state.images) queueSampleCheck(image.path);
 
     // Preload all thumbnails
     const thumbSize = getThumbLoadSize();
@@ -474,6 +477,7 @@ function upsertMediaEntry(image) {
   }
   state.images.sort(compareMediaEntries);
   applyMediaEntryVersions(image);
+  queueSampleCheck(imagePath);
   return image;
 }
 
@@ -1155,10 +1159,12 @@ function appendStandardThumbnailBadges(cell, img) {
   dot.addEventListener("dblclick", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    fetch(`/api/open-file?path=${encodeURIComponent(getCaptionPathForImage(img.path))}`);
+    fetch(`/api/open-file?path=${encodeURIComponent(img.caption_path || getCaptionPathForImage(img.path))}`);
   });
   cell.appendChild(dot);
 
+  syncSampleBadge(cell, img);
+  if (disabledWarnings.has("aspect-ratio")) return;
   const aspectWarning = document.createElement("div");
   aspectWarning.className = "aspect-warning";
   aspectWarning.textContent = "AR";
@@ -1197,6 +1203,13 @@ function createThumbCell(img, index, size, thumbLoadSize, options = {}) {
     cell.dataset.maskContainerPath = sourcePath;
   }
 
+  if (!isPromptPreview && cell.dataset.mediaType === "image") {
+    cell.draggable = true;
+    cell.addEventListener("dragstart", event => {
+      event.dataTransfer.setData("application/x-tag2-source", sourcePath);
+      event.dataTransfer.effectAllowed = "copy";
+    });
+  }
   cell.appendChild(createThumbnailImageElement(imagePath, thumbLoadSize));
   syncThumbnailMaskOverlayForContainer(cell, sourcePath, shouldShowThumbnailMaskOverlay(img, { isPromptPreview }));
 
@@ -1288,6 +1301,7 @@ function createDualThumbCell(img, index, size, thumbLoadSize, previewPath) {
 }
 
 function renderGrid(options = {}) {
+  closeSampleDetails();
   const { preservePath = null, preserveScrollTop = null } = options;
   fileGrid.innerHTML = "";
   const size = state.thumbSize;
@@ -1312,6 +1326,7 @@ function renderGrid(options = {}) {
 }
 
 function markCaptionIndicator(path, hasCaption) {
+  queueSampleCheck(path);
   // Update the has_caption flag on the image object
   const img = state.images.find(i => i.path === path);
   if (img) img.has_caption = hasCaption;
@@ -1829,7 +1844,7 @@ function hidePreview() {
       return;
     }
     if (e.button === 2 && canEditAiRegionPicker()) {
-      if (e.target.closest("#video-edit-panel, #preview-caption-overlay, #mask-editor-panel, #preview-action-bar, #mask-action-bar, #crop-apply-btn, #crop-cancel-btn, #crop-remove-btn, #mask-edit-btn, #image-edit-btn, #duplicate-image-btn, #mask-apply-btn, #mask-cancel-btn, #mask-undo-btn, #mask-redo-btn, #mask-view-mode-btn, #mask-latent-preview-btn, #mask-reset-btn, #rotate-controls")) {
+      if (e.target.closest("#video-edit-panel, #preview-caption-overlay, #mask-editor-panel, #preview-action-bar, #mask-action-bar, #crop-apply-btn, #crop-variant-btn, #crop-cancel-btn, #crop-remove-btn, #mask-edit-btn, #image-edit-btn, #duplicate-image-btn, #mask-apply-btn, #mask-cancel-btn, #mask-undo-btn, #mask-redo-btn, #mask-view-mode-btn, #mask-latent-preview-btn, #mask-reset-btn, #rotate-controls")) {
         return;
       }
       if (!isClientInsidePreviewImage(e.clientX, e.clientY)) {
@@ -1849,7 +1864,7 @@ function hidePreview() {
       return;
     }
     if (e.button !== 0) return;
-    if (e.target.closest("#video-edit-panel, #preview-caption-overlay, #mask-editor-panel, #preview-action-bar, #mask-action-bar, #crop-apply-btn, #crop-cancel-btn, #crop-remove-btn, #mask-edit-btn, #image-edit-btn, #duplicate-image-btn, #mask-apply-btn, #mask-cancel-btn, #mask-undo-btn, #mask-redo-btn, #mask-view-mode-btn, #mask-latent-preview-btn, #mask-reset-btn, #rotate-controls")) {
+    if (e.target.closest("#video-edit-panel, #preview-caption-overlay, #mask-editor-panel, #preview-action-bar, #mask-action-bar, #crop-apply-btn, #crop-variant-btn, #crop-cancel-btn, #crop-remove-btn, #mask-edit-btn, #image-edit-btn, #duplicate-image-btn, #mask-apply-btn, #mask-cancel-btn, #mask-undo-btn, #mask-redo-btn, #mask-view-mode-btn, #mask-latent-preview-btn, #mask-reset-btn, #rotate-controls")) {
       return;
     }
     isDragging = true;

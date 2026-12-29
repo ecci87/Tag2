@@ -158,7 +158,7 @@ if (fileGridContainer) {
     invokeGlobalFunction("scheduleVisibleThumbnailMaskOverlaySync");
   }, { passive: true });
 }
-[metadataSeedInput, metadataSamplingFrequencyInput, metadataMinTInput, metadataMaxTInput].forEach((inputEl) => {
+getMetadataFieldDefinitions().forEach(({input:inputEl}) => {
   if (!inputEl) return;
   inputEl.addEventListener("input", handleMetadataEditorInputChange);
   inputEl.addEventListener("change", handleMetadataEditorInputChange);
@@ -473,7 +473,18 @@ async function initFromSettings() {
     console.error("Failed to load settings:", err);
   }
 }
-initFromSettings();
+initFromSettings().then(async () => {
+  const reopen = sessionStorage.getItem("tag2-switch-folder");
+  sessionStorage.removeItem("tag2-switch-folder");
+  if (reopen) {
+    folderInput.value = reopen;
+    await loadFolder();
+    const previous = sessionStorage.getItem("tag2-switch-image");
+    sessionStorage.removeItem("tag2-switch-image");
+    const index = state.images.findIndex(img => img.path === previous);
+    if (index >= 0) await handleThumbClick(index, {});
+  }
+});
 startVideoJobPolling();
 startPromptPreviewPolling();
 

@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from uuid import uuid4
 
+from tag2_profiles import sidecar
+
 
 METADATA_NUMERIC_FIELD_NAMES = ("seed", "min_t", "max_t", "sampling_frequency")
 METADATA_FIELD_NAMES = METADATA_NUMERIC_FIELD_NAMES + (
@@ -15,10 +17,14 @@ METADATA_FIELD_NAMES = METADATA_NUMERIC_FIELD_NAMES + (
 )
 
 
+SAMPLE_FIELDS = ("references", "origin_id", "split", "scale_label", "detail_visible", "concepts")
+METADATA_FIELD_NAMES += SAMPLE_FIELDS
+
+
 def _get_metadata_path(media_path: str) -> Path:
     """Return the sidecar path for a media metadata JSON file."""
     media = Path(media_path)
-    return media.with_name(f"{media.name}.meta.json")
+    return sidecar(media, ".meta.json", media.with_name(f"{media.name}.meta.json"))
 
 
 def _parse_int_field(field_name: str, value: object) -> int:
@@ -105,7 +111,21 @@ def _normalize_metadata_dict(metadata: object) -> dict:
     if not isinstance(metadata, dict):
         raise ValueError("Metadata must be a JSON object")
 
-    normalized: dict[str, object] = {}
+    # Retain extensions from other tools across sparse edits and profile overrides.
+    normalized = {k: v for k, v in metadata.items()
+                  if k not in METADATA_FIELD_NAMES and k != "caption_dropout_captions"}
+    for key in ("references", "concepts"):
+        values = metadata.get(key)
+        if values is not None:
+            if not isinstance(values, list) or not all(isinstance(s, str) and s.strip() for s in values):
+                raise ValueError(f"{key} must contain non-empty strings")
+            if values:
+                normalized[key] = values
+    for key in ("origin_id", "split", "scale_label"):
+        if metadata.get(key):
+            normalized[key] = str(metadata[key]).strip()
+    if metadata.get("detail_visible") is not None:
+        normalized["detail_visible"] = _parse_bool_field("detail_visible", metadata["detail_visible"])
     for field_name in METADATA_NUMERIC_FIELD_NAMES:
         if field_name not in metadata:
             continue
@@ -120,10 +140,9 @@ def _normalize_metadata_dict(metadata: object) -> dict:
         else:
             normalized[field_name] = _parse_int_field(field_name, value)
 
-    if "caption_dropout_enabled" in metadata:
+    if metadata.get("caption_dropout_enabled") is not None:
         enabled = _parse_bool_field("caption_dropout_enabled", metadata.get("caption_dropout_enabled"))
-        if enabled:
-            normalized["caption_dropout_enabled"] = True
+        normalized["caption_dropout_enabled"] = enabled
 
     caption_dropout_source = None
     if "caption_dropout_caption" in metadata:
@@ -140,6 +159,13 @@ def _normalize_metadata_dict(metadata: object) -> dict:
     if min_t is not None and max_t is not None and min_t > max_t:
         raise ValueError("min_t must be less than or equal to max_t")
     return normalized
+
+
+def _metadata_for_update(media_path: str) -> dict:
+    path = _get_metadata_path(media_path)
+    if not path.exists():
+        return {}
+    return _normalize_metadata_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
 def _read_metadata_file(media_path: str) -> dict:
@@ -162,9 +188,10 @@ def _read_metadata_file(media_path: str) -> dict:
 def _write_metadata_file(media_path: str, metadata: object) -> dict:
     """Write sparse metadata JSON or remove the sidecar when empty."""
     normalized = _normalize_metadata_dict(metadata)
-    metadata_path = _get_metadata_path(media_path)
+    metadata_path = sidecar(media_path, ".meta.json", Path(f"{media_path}.meta.json"), write=True)
 
-    if not normalized:
+    # An empty object explicitly clears inherited metadata for this target.
+    if not normalized and metadata_path.parent == Path(media_path).parent:
         metadata_path.unlink(missing_ok=True)
         return {}
 

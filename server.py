@@ -36,6 +36,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from PIL import Image
 
+from contextvars import copy_context
+from tag2_profiles import PROFILES, active_profile, profile_artifacts, profile_file, mask_role
+from tag2_references import router as reference_router, portable_sources, crop_aligned_sources
+from tag2_warnings import inspect_sample
 from tag2_captions import (
     _build_caption_text,
     _get_caption_path,
@@ -43,6 +47,7 @@ from tag2_captions import (
     _write_caption_file,
 )
 from tag2_metadata import (
+    METADATA_FIELD_NAMES, SAMPLE_FIELDS, _metadata_for_update,
     _apply_metadata_changes,
     _get_metadata_path,
     _read_metadata_file,
@@ -71,6 +76,7 @@ from tag2_images import (
     _get_display_image_size,
     _get_image_crop,
     _get_image_mask_info,
+    _generate_guard_mask,
     _get_image_mask_path,
     _get_video_mask_frame_info,
     _get_video_mask_info,
@@ -164,6 +170,7 @@ _auto_caption_sentences = _auto_caption_captions
 _ollama_prompt_for_sentence = _ollama_prompt_for_caption
 
 app = FastAPI(title="Image Captioning Tool")
+app.include_router(reference_router)
 
 # This tool is intended for local, user-selected image folders and should be able
 # to open very large images without Pillow emitting decompression bomb warnings.
@@ -1144,7 +1151,7 @@ def _resolve_ffmpeg_binaries(cfg: dict) -> tuple[str, str]:
 def _build_media_entry(entry: Path, prompt_preview_path: str = "", prompt_preview_mtime: float = 0.0) -> dict:
     """Build a list response payload for a supported media file."""
     stat = entry.stat()
-    caption_file = entry.with_suffix(".txt")
+    caption_file = _get_caption_path(str(entry))
     media_type = _get_media_type_for_path(str(entry))
     mask_count = 0
     if media_type == "image":
@@ -1157,6 +1164,7 @@ def _build_media_entry(entry: Path, prompt_preview_path: str = "", prompt_previe
         "size": stat.st_size,
         "mtime": stat.st_mtime,
         "has_caption": caption_file.exists(),
+        "caption_path": str(caption_file),
         "has_mask": mask_count > 0,
         "mask_count": mask_count,
         "media_type": media_type,
@@ -1476,8 +1484,24 @@ async def enforce_remote_http_policy(request: Request, call_next):
     response = _get_remote_http_response(request, _load_config())
     if response is not None:
         return response
-    response = await call_next(request)
+    profile = request.query_params.get("tag2_profile", "")
+    if profile and profile not in PROFILES:
+        return PlainTextResponse("Unknown Tag2 profile", status_code=400)
+    # File operations act on shared media and carry all overrides together.
     path = str(request.url.path or "")
+    scoped = path.startswith(("/api/caption", "/api/media/meta", "/api/mask", "/api/auto-caption")) or path in (
+        "/api/list-images", "/api/sample-checks", "/api/crop/variant", "/api/section/rename", "/api/section/delete", "/api/group/delete"
+    )
+    role = request.query_params.get("role", "weight") if path.startswith("/api/mask") else "weight"
+    if role not in ("weight", "detail", "guard"):
+        return PlainTextResponse("Unknown mask role", status_code=400)
+    mask_token = mask_role.set(role)
+    token = active_profile.set(profile if scoped or path.startswith("/api/references") else "")
+    try:
+        response = await call_next(request)
+    finally:
+        active_profile.reset(token)
+        mask_role.reset(mask_token)
     if path == "/" or path.endswith(".html") or path.endswith(".js") or path.endswith(".css"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -1625,6 +1649,23 @@ async def list_images(folder: str = Query(...)):
         raise HTTPException(status_code=403, detail="Permission denied")
 
     return {"images": images, "folder": str(folder_path.resolve())}
+
+
+class SampleChecksRequest(BaseModel):
+    paths: list[str] = Field(max_length=64)
+
+
+@app.post("/api/sample-checks")
+def check_samples(data: SampleChecksRequest):
+    """Run off the event loop so browsing can continue during image decoding."""
+    results = {}
+    for value in dict.fromkeys(data.paths):
+        try:
+            path = Path(_normalize_existing_media_path(value))
+            results[value] = inspect_sample(path)
+        except (HTTPException, OSError) as exc:
+            results[value] = {"issues": [{"title": "Sample unavailable", "message": str(exc)}]}
+    return results
 
 
 @app.get("/api/folders/suggest")
@@ -2200,6 +2241,12 @@ class MediaMetadataFields(BaseModel):
     sampling_frequency: float | None = None
     caption_dropout_enabled: bool | None = None
     caption_dropout_caption: str | None = None
+    references: list[str] | None = None
+    origin_id: str | None = None
+    split: str | None = None
+    scale_label: str | None = None
+    detail_visible: bool | None = None
+    concepts: list[str] | None = None
 
 
 class SaveMediaMetadataRequest(BaseModel):
@@ -2542,6 +2589,10 @@ def _prepare_clone_plan(source_folder: str, requested_name: str, image_paths: li
         for image_path in normalized_selected:
             dest_image = target_path / image_path.name
             copy_items.append((image_path, dest_image))
+            copy_items.extend(profile_artifacts(image_path, dest_image))
+            for pair in portable_sources(image_path, dest_image):
+                if pair not in copy_items:
+                    copy_items.append(pair)
             copied_image_count += 1
             caption_path = _get_caption_path(str(image_path))
             if caption_path.exists():
@@ -2940,6 +2991,19 @@ def _merge_move_captions_into_target_sections(
     return _normalize_section_snapshot(updated_sections)
 
 
+def _existing_caption_files(folder):
+    """Folder-wide preset changes update shared captions and existing overrides only."""
+    for entry in _iter_folder_image_entries(folder):
+        shared = entry.with_suffix(".txt")
+        if shared.is_file():
+            yield entry, shared
+        if _is_image_path(str(entry)):
+            for profile in PROFILES:
+                override = profile_file(entry, profile, ".txt")
+                if override.is_file():
+                    yield entry, override
+
+
 def _rewrite_caption_files_for_section_change(
     folder: str,
     sections_before: list[dict],
@@ -2956,18 +3020,15 @@ def _rewrite_caption_files_for_section_change(
     all_captions_before = _all_captions_from_sections(sections_before)
     headers_before = _all_headers_from_sections(sections_before)
 
-    for entry in _iter_folder_image_entries(folder):
+    for entry, caption_path in _existing_caption_files(folder):
         normalized_entry = os.path.normcase(os.path.abspath(os.path.normpath(str(entry))))
         if normalized_entry in excluded:
             continue
-        caption_path = entry.with_suffix(".txt")
-        if not caption_path.exists():
-            continue
         backups.append((caption_path, caption_path.read_text(encoding="utf-8")))
-        data = _read_caption_file(str(entry), all_captions_before, headers_before)
+        data = _read_caption_file(str(entry), all_captions_before, headers_before, caption_path=caption_path)
         enabled = _normalize_enabled_captions(_read_enabled_captions(data), sections_after)
         free_text = str(data.get("free_text", "") or "")
-        _write_caption_file(str(entry), enabled, free_text, sections_after)
+        _write_caption_file(str(entry), enabled, free_text, sections_after, caption_path=caption_path)
 
     return backups
 
@@ -2991,6 +3052,9 @@ def _build_move_artifacts_for_media(source_path: Path, target_path: Path, image_
         "kind": "media",
         "allow_replace": False,
     }]
+
+    for src, dst in profile_artifacts(source_path, target_path):
+        artifacts.append({"source": src, "target": dst, "kind": "profile", "allow_replace": False})
 
     caption_path = _get_caption_path(str(source_path))
     if caption_path.exists():
@@ -3088,6 +3152,14 @@ def _prepare_move_plan(source_folder: str, target_folder: str, image_paths: list
     for media_path in normalized_selected:
         destination_path = target_path / media_path.name
         artifacts, crop_state = _build_move_artifacts_for_media(media_path, destination_path, image_crops)
+        for src, dst in portable_sources(media_path, destination_path):
+            if not dst.resolve().is_relative_to(target_path.resolve()):
+                raise HTTPException(400, "Invalid destination library")
+            if os.path.normcase(os.path.abspath(dst)) in planned_target_paths:
+                continue
+            if dst.is_file() and src.read_bytes() == dst.read_bytes():
+                continue
+            artifacts.append({"source": src, "target": dst, "kind": "reference"})
         for artifact in artifacts:
             target_artifact = artifact["target"]
             target_key = os.path.normcase(os.path.abspath(os.path.normpath(str(target_artifact))))
@@ -3172,18 +3244,15 @@ def _remove_captions_from_caption_files(folder: str, sections_before: list[dict]
     headers_before = _all_headers_from_sections(sections_before)
     touched_caption_files = 0
 
-    for entry in _iter_folder_image_entries(folder):
-        caption_path = entry.with_suffix(".txt")
-        if not caption_path.exists():
-            continue
-        data = _read_caption_file(str(entry), all_captions_before, headers_before)
+    for entry, caption_path in _existing_caption_files(folder):
+        data = _read_caption_file(str(entry), all_captions_before, headers_before, caption_path=caption_path)
         enabled = [
             caption for caption in _read_enabled_captions(data)
             if caption not in removed_set
         ]
         enabled = _normalize_enabled_captions(enabled, sections_after)
         free_text = _remove_deleted_caption_lines(str(data.get("free_text", "") or ""), removed_set)
-        _write_caption_file(str(entry), enabled, free_text, sections_after)
+        _write_caption_file(str(entry), enabled, free_text, sections_after, caption_path=caption_path)
         touched_caption_files += 1
 
     return touched_caption_files
@@ -3202,6 +3271,17 @@ async def get_crop(path: str = Query(...)):
     }
 
 
+@app.post("/api/mask/guard")
+def generate_guard(path: str, radius: int = Query(8, ge=0, le=128), feather: int = Query(3, ge=0, le=128)):
+    target = _normalize_existing_media_path(path)
+    if not _is_image_path(target):
+        raise HTTPException(400, "Guard requires an image")
+    try:
+        return _generate_guard_mask(target, radius, feather)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.get("/api/mask")
 async def get_mask(
     path: str = Query(...),
@@ -3215,7 +3295,7 @@ async def get_mask(
 
     loop = asyncio.get_event_loop()
     if _is_image_path(path):
-        info = await loop.run_in_executor(executor, _write_default_image_mask if ensure else _get_image_mask_info, path)
+        info = await loop.run_in_executor(executor, copy_context().run, _write_default_image_mask if ensure else _get_image_mask_info, path)
         if not ensure:
             image_width, image_height = await loop.run_in_executor(executor, _get_display_image_size, path)
             info["created"] = False
@@ -3267,7 +3347,7 @@ async def get_mask_image(
     loop = asyncio.get_event_loop()
     if _is_image_path(path):
         if ensure:
-            await loop.run_in_executor(executor, _write_default_image_mask, path)
+            await loop.run_in_executor(executor, copy_context().run, _write_default_image_mask, path)
 
         mask_path = _get_image_mask_path(path)
         if not mask_path.is_file():
@@ -3321,7 +3401,7 @@ async def save_mask(
             raise HTTPException(status_code=400, detail="Mask upload is empty")
         loop = asyncio.get_event_loop()
         if _is_image_path(target_path):
-            info = await loop.run_in_executor(executor, _save_image_mask, target_path, mask_bytes)
+            info = await loop.run_in_executor(executor, copy_context().run, _save_image_mask, target_path, mask_bytes)
             info["media_type"] = "image"
             return {"ok": True, **info}
 
@@ -3488,6 +3568,8 @@ async def delete_images(data: BatchDeleteImagesRequest):
                 metadata_path.unlink()
             if mask_path and mask_path.exists():
                 mask_path.unlink()
+            for override, _ in profile_artifacts(path_obj, path_obj):
+                override.unlink(missing_ok=True)
             for video_mask_path in video_mask_paths:
                 if video_mask_path.exists():
                     video_mask_path.unlink()
@@ -3537,7 +3619,19 @@ async def duplicate_image(data: DuplicateImageRequest):
     mask_source = _get_image_mask_path(str(source_path))
     mask_target = _get_image_mask_path(str(target_path))
 
+    overrides = list(profile_artifacts(source_path, target_path))
+    if source_path.with_suffix(".mask.png").is_file():
+        overrides.append((source_path.with_suffix(".mask.png"), target_path.with_suffix(".mask.png")))
+    stem = target_path.stem.casefold()
+    if (stem.endswith(".mask") or target_name.startswith(".")
+            or any(p.stem.casefold() == stem and _is_image_path(str(p)) for p in source_path.parent.iterdir())
+            or any(p.exists() for p in (caption_target, metadata_target, mask_target, target_path.with_suffix(".mask.png")))):
+        raise HTTPException(409, "Choose an unused image and caption stem")
+    if any(dst.exists() for _, dst in overrides):
+        raise HTTPException(status_code=409, detail="Profile sidecars already exist for the target")
     try:
+        for src, dst in overrides:
+            shutil.copy2(src, dst)
         shutil.copy2(source_path, target_path)
         if caption_source.exists():
             shutil.copy2(caption_source, caption_target)
@@ -3550,6 +3644,8 @@ async def duplicate_image(data: DuplicateImageRequest):
         caption_target.unlink(missing_ok=True)
         metadata_target.unlink(missing_ok=True)
         mask_target.unlink(missing_ok=True)
+        for _, dst in overrides:
+            dst.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Could not duplicate image: {exc}") from exc
 
     media_entry = _build_media_entry(target_path)
@@ -3561,6 +3657,49 @@ async def duplicate_image(data: DuplicateImageRequest):
         "caption_path": str(caption_target) if caption_target.exists() else "",
         "mask_path": str(mask_target) if mask_target.exists() else "",
     }
+
+
+class CropVariantRequest(BaseModel):
+    path: str
+    new_name: str
+    crop: dict | None = None
+    scale_label: str = ""
+    aligned: list[str] = []
+
+
+@app.post("/api/crop/variant")
+async def crop_variant(data: CropVariantRequest):
+    """Duplicate from the full-size source. Only crop expressly aligned references."""
+    source = _normalize_existing_media_path(data.path)
+    meta = _metadata_for_update(source)
+    new_origin = not meta.get("origin_id")
+    if new_origin:
+        meta["origin_id"] = Path(source).name
+    if data.aligned and not data.crop:
+        raise HTTPException(400, "Draw the crop rectangle first")
+    if data.crop:
+        image, *_ = _load_oriented_image(source)
+        with image:
+            data.crop = _normalize_crop_rect(data.crop, image.size)
+            if data.aligned:
+                try:
+                    meta["references"] = crop_aligned_sources(
+                        Path(source), meta.get("references", []), data.aligned, image.size, data.crop)
+                except (ValueError, OSError) as exc:
+                    raise HTTPException(400, str(exc)) from exc
+    # File operations copy the shared sidecars and all profiles.
+    token = active_profile.set("")
+    try:
+        result = await duplicate_image(DuplicateImageRequest(image_path=source, new_name=data.new_name))
+        dest = result["image_path"]
+        if data.crop:
+            _apply_real_crop(dest, data.crop)
+    finally:
+        active_profile.reset(token)
+    if new_origin:
+        _write_metadata_file(source, {**_metadata_for_update(source), "origin_id": meta["origin_id"]})
+    _write_metadata_file(dest, {**meta, "scale_label": data.scale_label})
+    return _build_media_entry(Path(dest))
 
 
 @app.post("/api/folder/clone/stream")
@@ -3812,7 +3951,11 @@ async def save_media_metadata(payload: SaveMediaMetadataRequest):
     """Replace metadata for one media file."""
     normalized_path = _normalize_existing_media_path(payload.path)
     try:
-        saved = _write_metadata_file(normalized_path, _dump_model(payload.metadata, exclude_none=False))
+        values = _dump_model(payload.metadata, exclude_unset=True)
+        old = _metadata_for_update(normalized_path)
+        # A regular metadata form replaces scheduling fields only.
+        extra = {k: v for k, v in old.items() if k in SAMPLE_FIELDS or k not in METADATA_FIELD_NAMES}
+        saved = _write_metadata_file(normalized_path, {**extra, **values})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "metadata": saved}
@@ -3847,7 +3990,7 @@ async def apply_media_metadata(payload: ApplyMediaMetadataRequest):
             continue
 
         try:
-            merged_metadata = _apply_metadata_changes(_read_metadata_file(normalized_path), raw_changes)
+            merged_metadata = _apply_metadata_changes(_metadata_for_update(normalized_path), raw_changes)
             saved_metadata = _write_metadata_file(normalized_path, merged_metadata)
             results.append({"path": normalized_path, "ok": True, "metadata": saved_metadata})
         except ValueError as exc:
@@ -3924,15 +4067,9 @@ async def rename_caption_preset(update: RenameCaptionPresetUpdate):
     _save_config(cfg)
 
     headers = _all_headers_from_sections(sections)
-    folder_path = Path(folder)
     touched_caption_files = 0
-    for entry in folder_path.iterdir():
-        if not entry.is_file() or entry.suffix.lower() not in MEDIA_EXTENSIONS:
-            continue
-        caption_path = entry.with_suffix(".txt")
-        if not caption_path.exists():
-            continue
-        data = _read_caption_file(str(entry), all_captions_before, headers)
+    for entry, caption_path in _existing_caption_files(folder):
+        data = _read_caption_file(str(entry), all_captions_before, headers, caption_path=caption_path)
         enabled_before = _read_enabled_captions(data)
         free_text_before = str(data.get("free_text", "") or "")
         if old_caption not in enabled_before and old_caption not in free_text_before:
@@ -3940,7 +4077,7 @@ async def rename_caption_preset(update: RenameCaptionPresetUpdate):
         enabled = [new_caption if caption == old_caption else caption for caption in enabled_before]
         enabled = _normalize_enabled_captions(enabled, sections)
         free_text = free_text_before.replace(old_caption, new_caption)
-        _write_caption_file(str(entry), enabled, free_text, sections)
+        _write_caption_file(str(entry), enabled, free_text, sections, caption_path=caption_path)
         touched_caption_files += 1
 
     return {"ok": True, "sections": sections, "touched_caption_files": touched_caption_files}
@@ -3976,17 +4113,11 @@ async def rename_section(update: RenameSectionUpdate):
     _set_folder_sections(cfg, folder, sections)
     _save_config(cfg)
 
-    folder_path = Path(folder)
     touched_caption_files = 0
-    for entry in folder_path.iterdir():
-        if not entry.is_file() or entry.suffix.lower() not in MEDIA_EXTENSIONS:
-            continue
-        caption_path = entry.with_suffix(".txt")
-        if not caption_path.exists():
-            continue
-        data = _read_caption_file(str(entry), all_captions, headers_before)
+    for entry, caption_path in _existing_caption_files(folder):
+        data = _read_caption_file(str(entry), all_captions, headers_before, caption_path=caption_path)
         free_text = str(data.get("free_text", "") or "").replace(old_name, new_name)
-        _write_caption_file(str(entry), _read_enabled_captions(data), free_text, sections)
+        _write_caption_file(str(entry), _read_enabled_captions(data), free_text, sections, caption_path=caption_path)
         touched_caption_files += 1
 
     return {"ok": True, "sections": sections, "touched_caption_files": touched_caption_files}
@@ -5091,6 +5222,7 @@ class SettingsUpdate(BaseModel):
     ollama_timeout_seconds: Optional[int] = None
     ollama_max_output_tokens: Optional[int] = None
     ollama_model: Optional[str] = None
+    disabled_sample_warnings: Optional[list[str]] = None
     ollama_prompt_template: Optional[str] = None
     ollama_group_prompt_template: Optional[str] = None
     ollama_enable_free_text: Optional[bool] = None
@@ -5138,6 +5270,7 @@ async def get_settings(folder: Optional[str] = Query(default=None)):
         "ollama_timeout_seconds": _get_ollama_timeout_seconds(cfg, DEFAULT_OLLAMA_TIMEOUT_SECONDS),
         "ollama_max_output_tokens": _get_ollama_max_output_tokens(cfg, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
         "ollama_model": _get_ollama_model(cfg, DEFAULT_OLLAMA_MODEL),
+        "disabled_sample_warnings": cfg.get("disabled_sample_warnings", []),
         "ollama_prompt_template": _get_ollama_prompt_template(cfg, DEFAULT_OLLAMA_PROMPT_TEMPLATE),
         "ollama_group_prompt_template": _get_ollama_group_prompt_template(cfg, DEFAULT_OLLAMA_GROUP_PROMPT_TEMPLATE),
         "ollama_enable_free_text": _get_ollama_enable_free_text(cfg),
@@ -5229,6 +5362,8 @@ async def update_settings(data: SettingsUpdate):
         cfg["ollama_max_output_tokens"] = max(1, int(data.ollama_max_output_tokens))
     if data.ollama_model is not None:
         cfg["ollama_model"] = data.ollama_model.strip()
+    if data.disabled_sample_warnings is not None:
+        cfg["disabled_sample_warnings"] = sorted(set(data.disabled_sample_warnings))
     if data.ollama_prompt_template is not None:
         cfg["ollama_prompt_template"] = data.ollama_prompt_template or DEFAULT_OLLAMA_PROMPT_TEMPLATE
     if data.ollama_group_prompt_template is not None:

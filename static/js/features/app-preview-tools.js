@@ -475,7 +475,7 @@ async function ensurePromptPreviewCaptionCache(sourcePath = state.previewPath) {
     ? getAllConfiguredSentences()
     : [];
   const sentencesJson = JSON.stringify(allSentences);
-  const resp = await fetch(`/api/caption?path=${encodeURIComponent(sourcePath)}&captions=${encodeURIComponent(sentencesJson)}`);
+  const resp = await profileFetch(`/api/caption?path=${encodeURIComponent(sourcePath)}&captions=${encodeURIComponent(sentencesJson)}`);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error(data.detail || "Failed to load caption data");

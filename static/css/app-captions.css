@@ -184,6 +184,7 @@
   grid-column: 1 / -1;
 }
 .metadata-field input,
+.metadata-field select,
 .metadata-field textarea {
   width: 100%;
   padding: 8px 10px;
@@ -200,10 +201,12 @@
   font-family: inherit;
 }
 .metadata-field input:focus,
+.metadata-field select:focus,
 .metadata-field textarea:focus {
   border-color: var(--accent);
 }
 .metadata-field input:disabled,
+.metadata-field select:disabled,
 .metadata-field textarea:disabled {
   opacity: 0.5;
   cursor: not-allowed;

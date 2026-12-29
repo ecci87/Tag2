@@ -1,3 +1,71 @@
+const maskRoles = $("#mask-roles");
+const maskRoleNotes = {
+  weight: "White allows learning. Black blocks all loss terms.",
+  detail: "White marks detail to emphasize and excludes it from teacher preservation.",
+  guard: "White excludes a larger area from teacher preservation."
+};
+function renderMaskRoles() {
+  const editor = state.maskEditor;
+  maskRoles.hidden = !isMaskEditorMaskMode() || editor.mediaType !== "image";
+  if (maskRoles.hidden) return;
+  const busy = editor.loading || editor.saving || editor.painting || editor.switchingRole;
+  for (const button of maskRoles.querySelectorAll("[data-mask-role]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.maskRole === editor.role));
+    button.disabled = !!busy;
+  }
+  $("#mask-role-note").textContent = maskRoleNotes[editor.role] + (editor.dirty ? " Switching saves changes." : "");
+  $("#mask-expand").hidden = editor.role === "weight" || shouldUseBatchMaskSave();
+  $("#mask-build-guard").disabled = !!busy;
+}
+
+async function switchMaskRole(role, generate = false) {
+  const editor = state.maskEditor, path = editor.path;
+  if (!isMaskEditorMaskMode() || editor.mediaType !== "image" || !path ||
+      editor.loading || editor.saving || editor.painting || editor.switchingRole ||
+      (!generate && editor.role === role) || (generate && shouldUseBatchMaskSave())) return;
+  const current = () => isMaskEditorMaskMode() && editor.path === path && state.previewPath === path;
+  editor.switchingRole = true;
+  renderMaskRoles();
+  try {
+    if (editor.dirty) await saveMaskEdit({closeAfterSave:false});
+    if (!current()) return;
+    editor.loading = true;
+    renderMaskEditorUi();
+    if (generate) {
+      const info = await fetchMaskMetadata(path, false, {role});
+      if (!current() || (info.exists && !confirm("Replace this target’s Guard mask?"))) return;
+      const params = new URLSearchParams({path, radius:$("#mask-expand-radius").value,
+        feather:$("#mask-expand-feather").value});
+      const resp = await profileFetch("/api/mask/guard?" + params, {method:"POST"});
+      if (!resp.ok) {
+        const {detail} = await resp.json();
+        throw new Error(typeof detail === "string" ? detail : "Use whole pixel values from 0 to 128.");
+      }
+      queueSampleCheck(path);
+      refreshReferences(true);
+    }
+    // Load before switching. A failed read leaves the current canvas and history intact.
+    const entry = await loadImageMaskBaseEntry(path, role);
+    if (!current()) return;
+    editor.role = role;
+    resetMaskEditorBatchState();
+    editor.batchMode = canBatchMaskEditSelection();
+    if (editor.batchMode) editor.historySessionPaths = getMaskBatchLiveSelectionPaths();
+    applyImageMaskBaseEntryToEditor(path, entry);
+    statusBar.textContent = "Editing " + role + " mask for " + getFileLabel(path);
+  } catch (error) {
+    showErrorToast(error.message);
+  } finally {
+    editor.switchingRole = false;
+    if (current()) editor.loading = false;
+    renderMaskEditorUi();
+  }
+}
+maskRoles.querySelectorAll("[data-mask-role]").forEach(button => {
+  button.onclick = () => switchMaskRole(button.dataset.maskRole);
+});
+$("#mask-build-guard").onclick = () => switchMaskRole("guard", true);
+
 function isMaskEditAvailable() {
   return (
     state.selectedPaths.size === 1
@@ -564,7 +632,12 @@ function renderMaskSignalProbeUi() {
       ? "Right-drag an area to measure signal"
       : "No probe area";
   } else {
-    maskSignalProbeLabel.textContent = `Signal ${signalPercent.toFixed(1)}% Area ${areaPercent.toFixed(1)}%`;
+    const rect = getMaskSignalProbeRect();
+    const m = getMaskLatentPreviewMetrics();
+    const w = rect.w * m.baseWidth / m.sourceWidth;
+    const h = rect.h * m.baseHeight / m.sourceHeight;
+    maskSignalProbeLabel.textContent = `Signal ${signalPercent.toFixed(1)}% · ${w.toFixed(1)}×${h.toFixed(1)} px`
+      + (targetProfile === "mmh3i" ? ` · ${(w/32).toFixed(2)}×${(h/32).toFixed(2)} tokens` : "");
   }
   maskSignalProbeLabel.title = hasRect
     ? "Signal inside the selected rectangle against the current total latent signal. Aim for roughly 30% or more."
@@ -858,7 +931,7 @@ function updateMaskControlLabels() {
   const latentMetrics = getMaskLatentPreviewMetrics();
   const latentBaseWidthPresets = getMaskLatentBaseWidthPresets();
   const brushColor = String(state.maskEditor.brushColor || "#ff5a5a").toLowerCase();
-  maskEditorTitle.textContent = imageMode ? "Image" : "Mask";
+  maskEditorTitle.textContent = imageMode ? "Image" : (state.maskEditor.role || "weight") + " mask";
   maskBrushSizeInput.value = String(brushSizePercent);
   maskBrushValueInput.value = String(Math.round(brushValue));
   maskBrushColorInput.value = brushColor;
@@ -1480,6 +1553,7 @@ function renderMaskEditorUi() {
   const currentVideoFrameIndex = videoAvailable ? getCurrentVideoMaskFrameIndex() : null;
   const canCreateVideoKeyframe = videoAvailable && (!active || (!state.maskEditor.loading && !state.maskEditor.saving && !state.maskEditor.painting && !state.maskEditor.switchingKeyframe));
   updateMaskControlLabels();
+  renderMaskRoles();
   applyMaskViewMode();
   updateMaskViewModeButton();
   updateMaskLatentPreviewButton();
@@ -1808,6 +1882,7 @@ function paintMaskAtClient(clientX, clientY) {
 }
 
 function beginMaskPaint(event) {
+  if (state.maskEditor.loading || state.maskEditor.saving || state.maskEditor.switchingRole) return;
   if (state.previewMediaType === "video" && !previewVideo.paused) {
     previewVideo.pause();
     statusBar.textContent = "Paused video preview for painting";
@@ -1851,7 +1926,12 @@ async function fetchWithNetworkRetry(resource, options = {}, retryCount = 1) {
   let lastError = null;
   for (let attempt = 0; attempt <= retryCount; attempt += 1) {
     try {
-      return await fetch(resource, options);
+      if (resource.startsWith("/api/mask") && state.maskEditor.role) {
+        const url = new URL(resource, location.href);
+        if (!url.searchParams.has("role")) url.searchParams.set("role", state.maskEditor.role);
+        return await profileFetch(url.href, options);
+      }
+      return await profileFetch(resource, options);
     } catch (error) {
       lastError = error;
       if (attempt >= retryCount) {
@@ -1876,6 +1956,7 @@ async function fetchMaskMetadata(path, ensure = false, options = {}) {
   const params = new URLSearchParams({
     path,
     ensure: ensure ? "true" : "false",
+    role: options.role || state.maskEditor.role || "weight",
   });
   if (frameIndex != null) {
     params.set("frame_index", String(frameIndex));
@@ -1909,23 +1990,28 @@ function loadMaskImage(url, retryCount = 1) {
   });
 }
 
-async function loadImageMaskBaseEntry(path) {
-  const maskInfo = await fetchMaskMetadata(path, true);
+async function loadImageMaskBaseEntry(path, role = state.maskEditor.role || "weight") {
+  // Opening the editor to work on Detail or Guard must not create a Weight file.
+  const maskInfo = await fetchMaskMetadata(path, false, {role});
   const sourceWidth = Math.max(1, Number(maskInfo.image_width || 1));
   const sourceHeight = Math.max(1, Number(maskInfo.image_height || 1));
   const workingSize = getCappedEditorDimensions(sourceWidth, sourceHeight);
   const imageWidth = workingSize.width;
   const imageHeight = workingSize.height;
-  const image = await loadMaskImage(buildImageApiUrl("mask/image", path, {
-    ensure: true,
+  const image = maskInfo.exists ? await loadMaskImage(buildImageApiUrl("mask/image", path, {
+    role,
     mask_v: maskInfo.mtime || Date.now(),
-  }));
+  })) : null;
   const canvas = document.createElement("canvas");
   canvas.width = imageWidth;
   canvas.height = imageHeight;
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, imageWidth, imageHeight);
-  ctx.drawImage(image, 0, 0, imageWidth, imageHeight);
+  if (image) ctx.drawImage(image, 0, 0, imageWidth, imageHeight);
+  else {
+    ctx.fillStyle = role === "weight" ? "#808080" : "#000000";
+    ctx.fillRect(0, 0, imageWidth, imageHeight);
+  }
   return {
     canvas,
     sourceWidth,
@@ -1973,7 +2059,7 @@ function applyImageMaskBaseEntryToEditor(path, baseEntry, options = {}) {
     resetMaskHistory();
   }
   updateMaskSignalProbeStats();
-  setImageMaskPresence(path, true, baseEntry?.version || Date.now());
+  if (state.maskEditor.role === "weight") setImageMaskPresence(path, baseEntry?.maskInfo?.exists !== false, baseEntry?.version || Date.now());
   applyMaskCanvasTransform();
   applyMaskLatentPreviewTransform();
   renderMaskEditorUi();
@@ -2118,7 +2204,7 @@ function getMaskEditorResumeModeForPath(path) {
   if (state.maskEditor.mode !== "mask") {
     return null;
   }
-  if (state.maskEditor.batchMode) {
+  if (state.maskEditor.batchMode || state.maskEditor.role !== "weight") {
     return nextMediaType === "image" ? "mask" : null;
   }
   return nextMediaType === "image" || nextMediaType === "video"
@@ -2127,6 +2213,7 @@ function getMaskEditorResumeModeForPath(path) {
 }
 
 async function prepareMaskEditorForPreviewSwitch(nextPath) {
+  if (state.maskEditor.switchingRole) throw new Error("Wait for the mask to load");
   if (!state.maskEditor.active) {
     state.maskEditor.selectionBeforePreviewSwitch = null;
     return false;
@@ -2244,6 +2331,7 @@ async function enterMaskEditMode(options = {}) {
   const { createNew = false } = options;
   if (!isMaskEditAvailable()) return;
   const batchMode = canBatchMaskEditSelection();
+  state.maskEditor.role = "weight";
   await clearPromptPreviewDisplay({ preserveView: true });
   if (state.cropDraft || state.cropInteraction) {
     clearCropDraft();
@@ -2390,6 +2478,7 @@ function closeMaskEditor(options = {}) {
   stopMaskPaint();
   resetMaskEditorBatchState();
   state.maskEditor.active = false;
+  state.maskEditor.role = "weight";
   state.maskEditor.mode = null;
   state.maskEditor.pendingResume = null;
   state.maskEditor.resuming = false;
@@ -2669,7 +2758,8 @@ async function saveBatchMaskEdit(options = {}) {
         });
         const data = await uploadMaskCanvasForPath(targetPath, canvas);
         processedCount = index + 1;
-        setImageMaskPresence(targetPath, true, data.mtime || Date.now(), data.mask_count);
+        if (state.maskEditor.role === "weight") setImageMaskPresence(targetPath, true, data.mtime || Date.now(), data.mask_count);
+        else queueSampleCheck(targetPath);
         updateAutoCaptionProgress({
           processedImages: processedCount,
           completedImages: processedCount,
@@ -2759,7 +2849,11 @@ async function saveMaskEdit(options = {}) {
       if (state.maskEditor.mediaType === "video") {
         setVideoMaskKeyframes(targetPath, data.keyframes || []);
       }
-      setImageMaskPresence(targetPath, true, data.mtime || Date.now(), data.mask_count);
+      if (state.maskEditor.role === "weight") setImageMaskPresence(targetPath, true, data.mtime || Date.now(), data.mask_count);
+      else {
+        queueSampleCheck(targetPath);
+        refreshReferences(true);
+      }
       renderVideoEditPanel();
       statusBar.textContent = state.maskEditor.mediaType === "video"
         ? `Saved key-frame mask for ${getFileLabel(targetPath)} at ${formatVideoMaskFrameHint(state.maskEditor.frameIndex, targetPath)}`
@@ -2859,7 +2953,7 @@ async function removePreviewCaption(sentence) {
   if (!path || !sentence) return;
   statusBar.textContent = "Removing caption...";
   try {
-    const resp = await fetch("/api/caption/batch-toggle", {
+    const resp = await profileFetch("/api/caption/batch-toggle", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

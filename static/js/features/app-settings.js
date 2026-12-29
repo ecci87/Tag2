@@ -239,6 +239,7 @@ function handleVideoTrainingProfileInputChange() {
 }
 
 function applySettings(settings) {
+  if (Array.isArray(settings.disabled_sample_warnings)) disabledWarnings = new Set(settings.disabled_sample_warnings);
   const thumbSize = Number(settings.thumb_size || state.thumbSize || 160) || 160;
   state.thumbSize = Math.max(60, Math.min(400, thumbSize));
   thumbSlider.value = String(state.thumbSize);
@@ -346,6 +347,7 @@ async function refreshOllamaModelOptions() {
 }
 
 function fillSettingsForm() {
+  fillWarningSettings();
   settingsServerInput.value = state.ollamaServer;
   settingsPortInput.value = String(state.ollamaPort);
   settingsTimeoutInput.value = String(state.ollamaTimeoutSeconds);
@@ -470,6 +472,7 @@ async function saveOllamaSettingsFromForm() {
     ollama_timeout_seconds: timeoutSeconds,
     ollama_max_output_tokens: maxOutputTokens,
     ollama_model: model,
+    disabled_sample_warnings: readWarningSettings(),
     comfyui_server: comfyuiServer,
     comfyui_port: comfyuiPort,
     comfyui_workflow_path: comfyuiWorkflowPath,
@@ -513,6 +516,8 @@ async function saveOllamaSettingsFromForm() {
       };
     }
     applySettings(nextSettings);
+    closeSampleDetails();
+    if (state.images.length) renderGrid({preserveScrollTop: fileGridContainer.scrollTop});
     const networkChanged = previousNetworkSettings.httpsCertFile !== state.httpsCertFile
       || previousNetworkSettings.httpsKeyFile !== state.httpsKeyFile
       || previousNetworkSettings.httpsPort !== state.httpsPort
