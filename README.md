@@ -53,7 +53,9 @@ Use **Mask → Latent Preview** with **H3 bucket estimate** enabled. Set **Res.*
 
 Select **Mask → Preserve**. Paint white to suppress the training target there and match an earlier LoRA at sufficiently high noise. Black leaves normal training unchanged. Gray blends between the two. The mask appears at half opacity over the original. Use **Show Mask** to check the stored values.
 
-On video, use **+** on the timeline to create a key at the current source frame. Between keys you edit the preceding key. The matching trainer linearly interpolates mask intensities, with no motion tracking. Before the first key the mask is off, after the last it holds. To end preservation, add a final black key. For an abrupt change, place two keys one frame apart. Weight and Preserve have independent timelines.
+On video, use **+** on the timeline to create a key at the current source frame. Each mask stays unchanged until the next key or the end of the video. With keys at frames 8 and 24, the first mask applies to frames 8–23 and the second from frame 24 onward. Before the first key Preserve is off. To end preservation, add a black key. Between keys you edit the preceding key. Weight and Preserve have independent timelines.
+
+The matching trainer samples only the active mask. When several frames share a temporal latent, it uses the mask at the last sampled source frame in that group. A short key between two sampled times can be skipped.
 
 Image masks use `.tag2/shared/photo.jpg.preserve.png` or the selected profile. Video keys are shared across profiles, e.g. `clip.mp4.preserve.mask.f000024.png`. Copy the keys with the original clip. Recheck timing if you cut or retime a video.
 

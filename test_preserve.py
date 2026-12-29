@@ -64,8 +64,9 @@ def test_preserve_timeline_separate_from_weight(client, tmp_path):
     assert weight["mask_count"] == 1
     assert Image.open(weight["path"]).getpixel((0, 0)) == 128
     save(client, video, 0, frame=12)
-    raw = client.get("/api/mask/image", params=dict(params, frame_index=9, ensure=False))
-    assert Image.open(BytesIO(raw.content)).getpixel((0, 0)) == 200
+    for frame, expected in [(0, 200), (9, 200), (11, 200), (12, 0), (13, 0), (71, 0)]:
+        raw = client.get("/api/mask/image", params=dict(params, frame_index=frame, ensure=False))
+        assert Image.open(BytesIO(raw.content)).getpixel((0, 0)) == expected
     assert len(list(_all_video_masks(video))) == 3
     artifacts, _ = server._build_move_artifacts_for_media(video, tmp_path / "new.mp4", {})
     assert len([a for a in artifacts if ".preserve.mask.f" in a["target"].name]) == 2

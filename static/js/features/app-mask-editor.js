@@ -72,8 +72,15 @@ function renderMaskRoles() {
     button.setAttribute("aria-pressed", String(button.dataset.maskRole === editor.role));
     button.disabled = !!busy;
   }
-  const hint = video && editor.role === "preserve"
-    ? " Edit the previous key or use + here. Training blends between keys." : "";
+  let hint = "";
+  if (video && editor.role === "preserve" && !editor.loading) {
+    const keys = getVideoMaskKeyframes(editor.path);
+    const frame = editor.frameIndex;
+    const next = keys.find(t => t > frame);
+    const end = next == null ? "the end" : "frame " + (next - 1);
+    hint = keys.includes(frame) ? " Key " + frame + " holds through " + end + ". Use + to add a key."
+      : " Paint to start a key at frame " + frame + ".";
+  }
   $("#mask-role-note").textContent = maskRoleNotes[editor.role] + hint + (editor.dirty ? " Switching saves changes." : "");
   $("#mask-expand").hidden = !["detail", "guard"].includes(editor.role) || shouldUseBatchMaskSave();
   $("#mask-build-guard").disabled = !!busy;
