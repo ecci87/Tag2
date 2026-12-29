@@ -5,14 +5,21 @@
 #refs.dragging { background:var(--selected); outline:2px solid var(--accent); outline-offset:-3px; }
 .refs-row { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
 .refs-row strong { margin-right:auto; font-size:12px; }
-#refs button, #ref-dialog :is(button,input,select) {
+#refs :is(button,select,input[type=number]), #ref-dialog :is(button,input,select) {
   padding:4px 7px; color:var(--fg); background:var(--bg3); border:1px solid var(--border);
   border-radius:5px; cursor:pointer; font:inherit; min-width:0;
 }
-#refs button:hover, #ref-dialog button:hover, #ref-dialog button[aria-pressed=true] {
+#refs button:hover, #refs button[aria-pressed=true], #ref-dialog button:hover, #ref-dialog button[aria-pressed=true] {
   border-color:var(--accent); color:var(--accent); background:var(--selected);
 }
 #refs button:disabled, #ref-dialog button:disabled { opacity:.45; cursor:default; }
+#sample-variants { padding-bottom:7px; margin-bottom:7px; border-bottom:1px solid var(--border); }
+#variant-list { display:flex; gap:5px; padding:7px 0; overflow-x:auto; }
+#variant-list button { flex:none; text-align:left; }
+#variant-list small { display:block; opacity:.8; font-size:11px; margin-top:2px; }
+#variant-share { margin-right:auto; opacity:.8; font-size:11px; }
+#refs #variant-weight { width:56px; padding:3px; cursor:text; }
+#refs #variant-remove:hover { color:#ff9188; border-color:currentColor; }
 #ref-strip { display:flex; gap:7px; padding-top:7px; overflow-x:auto; }
 #ref-strip .ref-drop { border:1px dashed var(--accent); color:var(--accent); min-width:66px; flex:auto; }
 .ref-card { position:relative; flex:0 0 82px; cursor:grab; }

@@ -11,6 +11,7 @@ from tag2_metadata import METADATA_FIELD_NAMES, _get_metadata_path, _normalize_m
 from tag2_captions import _get_caption_path
 from tag2_profiles import active_profile, profile_file, region_file
 from tag2_references import ref_info
+from tag2_variants import all_references
 
 FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
 
@@ -152,18 +153,23 @@ def inspect_sample(path: Path):
         add("Extreme sampling frequency", f"Check the weight of {weight:g} against others in this bucket.", sidecar, review=True)
     if meta.get("caption_dropout_caption") and not meta.get("caption_dropout_enabled"):
         add("Inactive dropout caption", "Enable caption dropout to use this replacement.", sidecar, review=True)
-    names = meta.get("references", [])
     if not video:
-        for row in ref_info(path, names):
-            if row.get("error"):
-                add("Invalid reference", f"Picture {row['index']} · {row['name']} · {row['error']}")
-            else:
-                image_info(Path(row["path"]))
-        if active_profile.get() == "mmh3i" or (names and re.search(r"<\s*picture", text, re.I)):
-            tags = set(re.findall(r"<\s*picture[^<>\n]*(?:>|$)", text, re.I | re.M))
-            expected = {f"<Picture {i}>" for i in range(1, len(names)+1)}
-            if tags != expected:
-                add("Picture number", f"Expected {sorted(expected)}. Found {sorted(tags)}.", caption)
+        for index, variant in enumerate([meta, *meta.get("variants", [])], 1):
+            refs = variant.get("references", [])
+            label = f"Variant {index} · " if meta.get("variants") else ""
+            prompt = text if index == 1 else variant["caption"]
+            if index > 1 and not prompt.strip():
+                add("Empty caption", label + "Enter a caption.", sidecar, review=True)
+            for row in ref_info(path, refs):
+                if row.get("error"):
+                    add("Invalid reference", label + f"Picture {row['index']} · {row['name']} · {row['error']}")
+                else:
+                    image_info(Path(row["path"]))
+            if active_profile.get() == "mmh3i" or (refs and re.search(r"<\s*picture", prompt, re.I)):
+                tags = set(re.findall(r"<\s*picture[^<>\n]*(?:>|$)", prompt, re.I | re.M))
+                expected = {f"<Picture {i}>" for i in range(1, len(refs)+1)}
+                if tags != expected:
+                    add("Picture number", label + f"Expected {sorted(expected)}. Found {sorted(tags)}.", caption if index == 1 else sidecar)
         for role in ("detail", "guard"):
             mask = region_file(path, role)
             if mask.is_file():
@@ -176,4 +182,4 @@ def inspect_sample(path: Path):
             if profile_file(path, active_profile.get(), suffix).is_file():
                 overrides.append(label)
     return dict(issues=issues, overrides=overrides, min_t=meta.get("min_t"), max_t=meta.get("max_t"), excluded=weight == 0,
-                caption_path=str(caption), reference_count=len(names))
+                caption_path=str(caption), reference_count=len(set(all_references(meta))))

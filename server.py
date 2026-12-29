@@ -39,6 +39,8 @@ from PIL import Image
 from contextvars import copy_context
 from tag2_profiles import PROFILES, active_profile, profile_artifacts, profile_file, mask_role
 from tag2_references import router as reference_router, portable_sources, crop_aligned_sources
+from tag2_variants import selected_variants, variant_row, selected_id
+from urllib.parse import unquote as decode_variant_header
 from tag2_warnings import inspect_sample
 from tag2_captions import (
     _build_caption_text,
@@ -1495,6 +1497,16 @@ async def enforce_remote_http_policy(request: Request, call_next):
     role = request.query_params.get("role", "weight") if path.startswith("/api/mask") else "weight"
     if role not in ("weight", "detail", "guard"):
         return PlainTextResponse("Unknown mask role", status_code=400)
+    selection = {}
+    if path.startswith(("/api/caption", "/api/auto-caption", "/api/references")) or path == "/api/crop/variant":
+        try:
+            data = json.loads(decode_variant_header(request.headers.get("x-tag2-variants", "{}")))
+            if not isinstance(data, dict) or not all(isinstance(v, str) and v for v in data.values()):
+                raise ValueError()
+            selection = {Path(p): v for p, v in data.items()}
+        except ValueError:
+            return PlainTextResponse("Invalid variant selection", status_code=400)
+    selection_token = selected_variants.set(selection)
     mask_token = mask_role.set(role)
     token = active_profile.set(profile if scoped or path.startswith("/api/references") else "")
     try:
@@ -1502,6 +1514,7 @@ async def enforce_remote_http_policy(request: Request, call_next):
     finally:
         active_profile.reset(token)
         mask_role.reset(mask_token)
+        selected_variants.reset(selection_token)
     if path == "/" or path.endswith(".html") or path.endswith(".js") or path.endswith(".css"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -3683,8 +3696,9 @@ async def crop_variant(data: CropVariantRequest):
             data.crop = _normalize_crop_rect(data.crop, image.size)
             if data.aligned:
                 try:
-                    meta["references"] = crop_aligned_sources(
-                        Path(source), meta.get("references", []), data.aligned, image.size, data.crop)
+                    row = variant_row(meta, selected_id(source))
+                    row["references"] = crop_aligned_sources(
+                        Path(source), row.get("references", []), data.aligned, image.size, data.crop)
                 except (ValueError, OSError) as exc:
                     raise HTTPException(400, str(exc)) from exc
     # File operations copy the shared sidecars and all profiles.

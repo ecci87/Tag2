@@ -37,6 +37,9 @@ async function refreshReferences(force = false) {
   if (path !== referenceTarget) refDialog.close();
   referenceTarget = path;
   referenceData = null;
+  $("#variant-options").hidden = $("#variant-mode").hidden = true;
+  $("#variants-title").textContent = "Variants";
+  $("#variant-duplicate").disabled = true;
   refsPanel.hidden = !path;
   refStrip.replaceChildren();
   $("#refs-status").textContent = "";
@@ -59,8 +62,108 @@ function refThumb(row) {
 function refNames() {
   return referenceData.items.map(row => row.name);
 }
+
+function renderSampleVariants(data) {
+  const meta = data.metadata;
+  const rows = [{id:"", weight:meta.variant_weight ?? 1, references:meta.references || []}, ...(meta.variants || [])];
+  const mode = meta.variant_mode || "random";
+  const list = $("#variant-list");
+  list.replaceChildren();
+  $("#variants-title").textContent = "Variants · " + rows.length;
+  $("#variant-mode").hidden = $("#variant-options").hidden = rows.length === 1;
+  $("#variant-mode").value = mode;
+  $("#variant-mode").title = mode === "random" ? "Choose one variant per draw. Total target weight stays the same." :
+    "Train each enabled variant as a separate sample.";
+  if (rows.length === 1) return;
+  const total = rows.reduce((sum, row) => sum + row.weight, 0);
+  for (const [i,row] of rows.entries()) {
+    const active = row.id === data.variant;
+    const name = i ? "Variant " + (i + 1) : "Original";
+    const button = refButton(name, name, () => {
+      if (!active) changeVariant("select", row.id);
+    });
+    if (row.caption) button.title = row.caption;
+    const n = row.references.length;
+    button.append(refNode("small", row.weight === 0 ? "Off" : n ? n + (n === 1 ? " ref" : " refs") : "Text only"));
+    button.setAttribute("aria-pressed", String(active));
+    list.append(button);
+    if (active) {
+      $("#variant-remove").hidden = !row.id;
+      $("#variant-weight").value = row.weight;
+      $("#variant-share").textContent = row.weight === 0 ? "Excluded" : mode === "random"
+        ? formatCaptionChoicePercentage(row.weight / total) + " of draws"
+        : "Separate sample";
+      $("#variant-share").title = "Before dataset filters and configuration overrides";
+      requestAnimationFrame(() => {
+        if (button.isConnected) button.scrollIntoView({block:"nearest", inline:"nearest"});
+      });
+    }
+  }
+}
+
+function selectCaptionVariant(path, id) {
+  if (id) captionVariants.set(path, id);
+  else captionVariants.delete(path);
+}
+
+async function changeVariant(action, key = "", settings = {}) {
+  const path = referenceTarget;
+  if (!path || path !== selectedRefTarget() || !referenceData || refBusy) return;
+  if (state.autoCaptioning || state.aiRegionPicker.loading || state.aiRegionPicker.currentJob) {
+    return referenceMessage("Finish automatic captioning before switching variants.");
+  }
+  const before = captionVariants.get(path) || "";
+  const oldData = referenceData;
+  const ticket = ++refTicket;
+  refBusy = refsPanel.inert = true;
+  const editor = $("#captions-editor-panel");
+  editor.inert = true;
+  try {
+    if (!await flushVariantCaption(path)) throw new Error("Save the caption before switching variants.");
+    if (ticket !== refTicket || path !== selectedRefTarget()) return;
+    let data;
+    if (action === "select") {
+      selectCaptionVariant(path, key);
+      data = await refApi("?path=" + encodeURIComponent(path));
+    } else {
+      data = await refApi("/variants", refJson("POST", {path, action, ...settings}));
+      queueSampleCheck(path);
+    }
+    selectCaptionVariant(path, data.variant);
+    if (data.variant !== before && !await loadCaptionData(path)) {
+      throw new Error("Could not load the caption. Reload the sample.");
+    }
+    if (ticket === refTicket && path === selectedRefTarget()) renderReferences(data);
+  } catch (e) {
+    if (action !== "delete") selectCaptionVariant(path, before);
+    if (ticket === refTicket) {
+      if (action === "delete") await refreshReferences(true);
+      else renderReferences(oldData);
+      referenceMessage(e.message);
+    }
+  } finally {
+    refBusy = refsPanel.inert = editor.inert = false;
+  }
+}
+
+$("#variant-duplicate").onclick = () => changeVariant("duplicate");
+$("#variant-remove").onclick = () => {
+  if (confirm("Delete this caption variant and its reference links? Target, masks and source images stay in place.")) {
+    changeVariant("delete");
+  }
+};
+$("#variant-mode").onchange = e => changeVariant("settings", "", {mode:e.target.value});
+$("#variant-weight").onchange = e => {
+  if (!e.target.value || !e.target.validity.valid) {
+    renderSampleVariants(referenceData);
+    return referenceMessage("Enter a nonnegative weight.");
+  }
+  changeVariant("settings", "", {weight:e.target.valueAsNumber});
+};
 function renderReferences(data) {
   referenceData = data;
+  $("#variant-duplicate").disabled = false;
+  renderSampleVariants(data);
   $("#refs-title").textContent = "References · " + data.items.length;
   $("#ref-compare").disabled = !data.items.length;
   refStrip.replaceChildren();

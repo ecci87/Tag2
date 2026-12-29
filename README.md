@@ -39,6 +39,14 @@ For `photo.jpg`, a saved MMH3 Image override lives in `.tag2/mmh3i/photo.jpg.txt
 
 Hover or click the triangle on a thumbnail for details. Amber means a warning, pale yellow means review. Select **flagged** to filter. In **Settings → Warnings**, search by name or group and enable or disable individual warnings. Save to apply to all targets, including imported reports. This does not change preflight checks during training. Live checks use saved files and the selected image target. The MMH3 Image metadata panel also previews the six-level schedule as you type. Use **Report…** to view the YAML-specific checks from AI Toolkit's `dataset-preflight.txt` as a static snapshot. Reports match by filename and immediate parent folder across Windows and Spark. Use distinct folder names for repeated filenames. Click **Report ×** to return to live checks.
 
+## Caption and reference variants
+
+Select one image and click **+ Variant** above References. Tag2 saves pending caption edits and copies the current caption and ordered references. Change just the wording, remove all references for a text-only variant, or drop different images. Switch between the tabs to edit each pairing in the usual caption editor. The original image, masks, split, origin and sample settings are shared. **Delete** removes only the selected extra variant.
+
+**Random** is the default. The trainer picks one eligible variant for each draw of the target. For weights 2, 1, 1 the chances are 50%, 25%, 25% before dataset filters. **Expand** schedules each eligible variant as an individual training sample, with its weight multiplying the target's sampling frequency. Zero disables a variant. A trainer-level `variant_mode` can override the mode for the whole dataset.
+
+The original still uses its ordinary caption file and `references` field. The active metadata sidecar stores an optional `variant_weight` for the original, `variant_mode` and an array of **additional** `variants` with `id`, `caption`, `references` and `weight`. Use the matching AI Toolkit fork for training. Enable `sample_references` to use image inputs. Set `require_references` to false for mixed text and edit examples. A fixed text cache can pin an inline choice such as `{lying|reclining}` to one wording. Use separate variants to cycle through complete cached captions.
+
 ## Image references and crop variants
 
 1. Select one target image. Drop PNG, JPEG or WebP files from your computer onto **References** or use **+ Add**. Tag2 copies the original bytes into `.references/` beside the target and reuses identical imports. Use **Library** to reuse them on other targets. The number under each preview counts local uses for the current profile.

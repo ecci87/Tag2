@@ -13,10 +13,22 @@ state.maskEditor.latentDivider = ["zib", "zit"].includes(targetProfile) ? 8 : 16
 $("#target-scope").textContent = targetProfile
   ? "Images inherit shared files until edited · Videos stay shared"
   : "Editing shared files";
+// Selections live in this tab, never in the sample or in another user's session.
+const captionVariants = new Map();
 function profileFetch(resource, options) {
-  if (!targetProfile) return fetch(resource, options);
   const url = new URL(resource, location.href);
-  url.searchParams.set("tag2_profile", targetProfile);
+  if (targetProfile) url.searchParams.set("tag2_profile", targetProfile);
+  if (captionVariants.size && /^\/api\/(?:caption|auto-caption|references|crop\/variant)/.test(url.pathname)) {
+    const body = typeof options?.body === "string" ? JSON.parse(options.body) : {};
+    const paths = body.paths || body.image_paths || body.media_paths ||
+      [body.path || body.image_path || body.media_path || url.searchParams.get("path")];
+    const chosen = paths.filter(path => captionVariants.has(path)).map(path => [path, captionVariants.get(path)]);
+    if (chosen.length) {
+      const headers = new Headers(options?.headers);
+      headers.set("X-Tag2-Variants", encodeURIComponent(JSON.stringify(Object.fromEntries(chosen))));
+      options = {...options, headers};
+    }
+  }
   return fetch(url, options);
 }
 checksMode.onchange = async () => {

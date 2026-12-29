@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 from threading import Lock
+from uuid import uuid4
+from typing import Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
@@ -13,6 +15,8 @@ from PIL import Image, ImageOps
 
 from tag2_metadata import _read_metadata_file, _metadata_for_update, _write_metadata_file
 from tag2_profiles import PROFILES, active_profile, profile_file, region_file
+from tag2_captions import _get_caption_path
+from tag2_variants import all_references, selected_id, variant_row
 
 
 router = APIRouter(prefix="/api/references")
@@ -129,9 +133,56 @@ def upload(path: str = Form(...), files: list[UploadFile] = File(...)):
 @router.get("")
 def inspect_references(path: str):
     target = target_path(path)
+    return reference_data(target, selected_id(path))
+
+
+def reference_data(target, key):
     meta = _read_metadata_file(str(target))
+    row = variant_row(meta, key)
     roles = [role for role in ("detail", "guard") if region_file(target, role).is_file()]
-    return {"items": ref_info(target, meta.get("references", [])), "roles": roles, "metadata": meta}
+    return {"items": ref_info(target, row.get("references", [])), "roles": roles, "metadata": meta, "variant": key}
+
+
+class VariantUpdate(BaseModel):
+    path: str
+    action: Literal["duplicate", "delete", "settings"]
+    mode: Literal["random", "expand"] | None = None
+    weight: float | None = None
+
+
+@router.post("/variants")
+async def update_variant(data: VariantUpdate):
+    target = target_path(data.path)
+    key = selected_id(data.path)
+    try:
+        meta = _metadata_for_update(str(target))
+        row = variant_row(meta, key)
+        if data.action == "duplicate":
+            caption = _get_caption_path(str(target))
+            text = row["caption"] if key else (caption.read_text(encoding="utf-8").rstrip("\r\n") if caption.is_file() else "")
+            key = uuid4().hex
+            meta.setdefault("variants", []).append(dict(id=key, caption=text, references=row.get("references", [])))
+        elif data.action == "delete":
+            if not key:
+                raise ValueError("The original caption cannot be deleted. Set its weight to zero to skip it.")
+            meta["variants"].remove(row)
+            key = ""
+            if not meta["variants"]:
+                meta.pop("variant_weight", None)
+                meta.pop("variant_mode", None)
+            elif meta.get("variant_weight", 1) == 0 and not any(v["weight"] > 0 for v in meta["variants"]):
+                raise ValueError("Enable another variant before deleting this one.")
+        else:
+            if data.mode is not None:
+                meta["variant_mode"] = data.mode
+            if data.weight is not None:
+                row["weight" if key else "variant_weight"] = data.weight
+            if meta.get("variant_weight", 1) == 0 and not any(v["weight"] > 0 for v in meta.get("variants", [])):
+                raise ValueError("At least one variant needs a positive weight.")
+        _write_metadata_file(str(target), meta)
+        return reference_data(target, key)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 class ReferenceUpdate(BaseModel):
@@ -145,7 +196,8 @@ async def set_references(data: ReferenceUpdate):
     target = target_path(data.path)
     try:
         meta = _metadata_for_update(str(target))
-        if meta.get("references", []) != data.previous:
+        selected = variant_row(meta, selected_id(data.path))
+        if selected.get("references", []) != data.previous:
             raise HTTPException(409, "References changed in another tab. Reload and retry.")
         previous_errors = Counter((r["name"], r["error"]) for r in ref_info(target, data.previous) if "error" in r)
         for row in ref_info(target, data.references):
@@ -160,8 +212,9 @@ async def set_references(data: ReferenceUpdate):
                 if img.format not in FORMATS.values() or getattr(img, "is_animated", False):
                     raise ValueError("Unsupported image")
                 img.verify()
-        _write_metadata_file(str(target), {**meta, "references": data.references})
-        return inspect_references(str(target))
+        selected["references"] = data.references
+        _write_metadata_file(str(target), meta)
+        return reference_data(target, selected_id(data.path))
     except (ValueError, OSError, SyntaxError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -174,7 +227,7 @@ def library(path: str, folder: str = ""):
         uses = Counter()
         for source in target.parent.iterdir():
             if image_file(source):
-                for name in _read_metadata_file(str(source)).get("references", []):
+                for name in all_references(_read_metadata_file(str(source))):
                     try:
                         uses[resolve_ref(source, name)] += 1
                     except (OSError, RuntimeError, ValueError):
@@ -200,10 +253,10 @@ def portable_sources(target, destination):
             record = json.loads(sidecar.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             continue
-        if not isinstance(record, dict) or not isinstance(record.get("references"), list):
+        if not isinstance(record, dict):
             continue
-        for name in record["references"]:
-            if not isinstance(name, str) or not name.startswith(".references/"):
+        for name in dict.fromkeys(all_references(record)):
+            if not name.startswith(".references/"):
                 continue
             src = resolve_ref(target, name)
             if not src.is_relative_to(library_path(target)) or not image_file(src):

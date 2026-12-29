@@ -314,6 +314,24 @@
         </div>
       </div>
       <section id="refs" hidden aria-label="Sample references">
+        <div id="sample-variants">
+          <div class="refs-row">
+            <strong id="variants-title">Variants</strong>
+            <select id="variant-mode" aria-label="Sampling mode" hidden>
+              <option value="random">Random</option>
+              <option value="expand">Expand</option>
+            </select>
+            <button type="button" id="variant-duplicate" title="Copy the active caption and references. The target and masks stay shared.">+ Variant</button>
+          </div>
+          <div id="variant-options" hidden>
+            <div id="variant-list" role="group" aria-label="Caption and reference variants"></div>
+            <div class="refs-row">
+              <label>Weight <input id="variant-weight" type="number" step="any" min="0" aria-label="Variant weight"></label>
+              <span id="variant-share"></span>
+              <button type="button" id="variant-remove" title="Delete the selected extra variant" hidden>Delete</button>
+            </div>
+          </div>
+        </div>
         <div class="refs-row">
           <strong id="refs-title">References</strong>
           <button type="button" id="ref-library">Library</button>

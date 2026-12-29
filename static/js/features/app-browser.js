@@ -350,6 +350,10 @@ async function loadFolder(options = {}) {
     if (!didSaveMetadata) return;
   }
   clearFolderAutocomplete({ cancelPending: true });
+  for (const path of [...state.captionDraftPaths]) {
+    if (!await flushVariantCaption(path)) return;
+  }
+  captionVariants.clear();
   resetSampleChecks();
   state.folder = folder;
   state.selectedPaths.clear();

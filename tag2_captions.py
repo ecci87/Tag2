@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from tag2_profiles import sidecar
+from tag2_variants import caption_variant
+from tag2_metadata import _write_metadata_file
 from tag2_sections import (
     _caption_values,
     _is_hidden_group_caption,
@@ -26,14 +28,15 @@ def _read_caption_file(
     *, caption_path: Path | None = None,
 ) -> dict:
     """Read caption file and separate predefined captions from free text."""
+    _, variant = caption_variant(image_path) if caption_path is None else (None, None)
     caption_path = caption_path or _get_caption_path(image_path)
     enabled_captions: list[str] = []
     free_lines: list[str] = []
     header_set = set(section_headers or [])
 
-    if caption_path.exists():
+    if variant is not None or caption_path.exists():
         try:
-            content = caption_path.read_text(encoding="utf-8")
+            content = variant["caption"] if variant is not None else caption_path.read_text(encoding="utf-8")
             pred_set = set(predefined_captions)
             in_structured = True
 
@@ -129,8 +132,14 @@ def _write_caption_file(
     *, caption_path: Path | None = None,
 ):
     """Write caption file with sectioned format."""
-    caption_path = caption_path or sidecar(image_path, ".txt", Path(image_path).with_suffix(".txt"), write=True)
     content = _build_caption_text(enabled_captions, free_text, sections)
+    if caption_path is None:
+        meta, variant = caption_variant(image_path)
+        if variant is not None:
+            variant["caption"] = content
+            _write_metadata_file(image_path, meta)
+            return
+        caption_path = sidecar(image_path, ".txt", Path(image_path).with_suffix(".txt"), write=True)
 
     if content:
         caption_path.write_text(content + "\n", encoding="utf-8")

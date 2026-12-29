@@ -17,7 +17,8 @@ METADATA_FIELD_NAMES = METADATA_NUMERIC_FIELD_NAMES + (
 )
 
 
-SAMPLE_FIELDS = ("references", "origin_id", "split", "scale_label", "detail_visible", "concepts")
+SAMPLE_FIELDS = ("references", "origin_id", "split", "scale_label", "detail_visible", "concepts",
+                 "variants", "variant_mode", "variant_weight")
 METADATA_FIELD_NAMES += SAMPLE_FIELDS
 
 
@@ -114,6 +115,32 @@ def _normalize_metadata_dict(metadata: object) -> dict:
     # Retain extensions from other tools across sparse edits and profile overrides.
     normalized = {k: v for k, v in metadata.items()
                   if k not in METADATA_FIELD_NAMES and k != "caption_dropout_captions"}
+    mode = metadata.get("variant_mode", "random")
+    if mode not in ("random", "expand"):
+        raise ValueError("variant_mode must be random or expand")
+    if mode != "random":
+        normalized["variant_mode"] = mode
+    primary = _parse_float_field("variant_weight", metadata.get("variant_weight", 1))
+    if primary < 0:
+        raise ValueError("variant_weight must be nonnegative")
+    if primary != 1:
+        normalized["variant_weight"] = primary
+    rows = metadata.get("variants", [])
+    if not isinstance(rows, list):
+        raise ValueError("variants must be an array")
+    ids = set()
+    for i, row in enumerate(rows, 2):
+        if not isinstance(row, dict) or not isinstance(row.get("caption"), str):
+            raise ValueError(f"Variant {i} needs a string caption")
+        key = row.get("id", f"row-{i}")
+        if not isinstance(key, str) or not key or key in ids:
+            raise ValueError(f"Variant {i} needs a unique ID")
+        ids.add(key)
+        weight = _parse_float_field("weight", row.get("weight", 1))
+        refs = row.get("references", [])
+        if weight < 0 or not isinstance(refs, list) or not all(isinstance(s, str) and s.strip() for s in refs):
+            raise ValueError(f"Invalid weight or references for variant {i}")
+        normalized.setdefault("variants", []).append({**row, "id":key, "references":refs, "weight":weight})
     for key in ("references", "concepts"):
         values = metadata.get(key)
         if values is not None:

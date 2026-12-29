@@ -1,10 +1,12 @@
 async function loadCaptionData(path) {
+  const variant = captionVariants.get(path);
   const allSentences = getAllConfiguredSentences();
   const sentencesJson = JSON.stringify(allSentences);
   try {
     const resp = await profileFetch(`/api/caption?path=${encodeURIComponent(path)}&captions=${encodeURIComponent(sentencesJson)}`);
     if (resp.ok) {
       const data = await resp.json();
+      if (variant !== captionVariants.get(path)) return false;
       const nextCaption = normalizeCaptionCacheEntry(data);
       if (shouldPreserveLocalFreeTextDraft(path, nextCaption)) {
         nextCaption.free_text = getLocalDraftFreeText(path);
@@ -23,6 +25,7 @@ async function loadCaptionData(path) {
         scheduleUiRender({ preview: true });
       }
       refreshGridForActiveFilters();
+      return true;
     }
   } catch (err) {
     console.error("Failed to load caption:", err);
@@ -3033,13 +3036,22 @@ if (freeTextHighlightResizeObserver && freeText) {
   freeTextHighlightResizeObserver.observe(freeText);
 }
 
-let freeTextSaveTimeout = null;
+const freeTextSaveTimers = new Map();
+const pendingCaptionSaves = new Map();
 function queueFreeTextSave(path) {
-  if (freeTextSaveTimeout) clearTimeout(freeTextSaveTimeout);
-  freeTextSaveTimeout = setTimeout(() => {
-    freeTextSaveTimeout = null;
+  clearTimeout(freeTextSaveTimers.get(path));
+  freeTextSaveTimers.set(path, setTimeout(() => {
+    freeTextSaveTimers.delete(path);
     saveFreeText(path);
-  }, 400);
+  }, 400));
+}
+
+async function flushVariantCaption(path) {
+  clearTimeout(freeTextSaveTimers.get(path));
+  freeTextSaveTimers.delete(path);
+  await pendingCaptionSaves.get(path);
+  if (state.captionDraftPaths.has(path)) await saveFreeText(path);
+  return !state.captionDraftPaths.has(path);
 }
 
 function setFreeTextDraftForPath(path, value, options = {}) {
@@ -3079,7 +3091,16 @@ if (freeTextHighlight) {
 }
 syncFreeTextHighlightState();
 
-async function saveFreeText(path) {
+function saveFreeText(path) {
+  const previous = pendingCaptionSaves.get(path) || Promise.resolve();
+  const pending = previous.then(() => writeFreeText(path)).finally(() => {
+    if (pendingCaptionSaves.get(path) === pending) pendingCaptionSaves.delete(path);
+  });
+  pendingCaptionSaves.set(path, pending);
+  return pending;
+}
+
+async function writeFreeText(path) {
   const cap = state.captionCache[path];
   if (!cap) return;
   const savedFreeText = String(cap.free_text || "");

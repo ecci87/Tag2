@@ -38,6 +38,57 @@ def upload(client, target):
     return result.json()["names"]
 
 
+def test_caption_and_references_are_isolated_by_variant_and_profile(sample):
+    from urllib.parse import quote
+    client, target = sample
+    path = str(target)
+    names = upload(client, target)
+    params = {"tag2_profile": "mmh3i"}
+    url = "/api/references/variants"
+    first = target.with_suffix(".txt").read_text()
+    assert client.put("/api/references", params=params, json=dict(path=path, references=names, previous=[])).is_success
+    cloned = client.post(url, params=params, json=dict(path=path, action="duplicate")).json()
+    key = cloned["variant"]
+    headers = {"x-tag2-variants":quote(json.dumps({path:key}))}
+    assert key and cloned["metadata"]["variants"][0]["caption"] == first
+    assert client.put("/api/references", params=params, headers=headers,
+                      json=dict(path=path, references=names[1:], previous=names)).is_success
+    assert client.post("/api/caption/save", params=params, headers=headers,
+                       json=dict(image_path=path, enabled_captions=[], free_text="B <Picture 1>")).is_success
+    saved = client.post(url, params=params, headers=headers,
+                        json=dict(path=path, action="settings", mode="expand", weight=2)).json()
+    assert saved["metadata"]["variant_mode"] == "expand"
+    assert saved["metadata"]["references"] == names
+    assert saved["metadata"]["variants"] == [dict(id=key, references=names[1:], caption="B <Picture 1>", weight=2)]
+    assert client.get("/api/caption", params=dict(params, path=path)).json()["free_text"] == first
+    assert client.get("/api/caption", params=dict(params, path=path), headers=headers).json()["free_text"] == "B <Picture 1>"
+    assert client.post("/api/media/meta/save", params=params, json=dict(path=path, metadata={"seed":42})).is_success
+    assert client.post(url, params=params, headers=headers, json=dict(path=path, action="settings", weight=-1)).status_code == 400
+    assert client.post(url, params=params, headers=headers, json=dict(path=path, action="delete")).is_success
+    assert client.post("/api/caption/save", params=params, headers=headers,
+                       json=dict(image_path=path, enabled_captions=[], free_text="stale")).status_code == 409
+    assert client.get("/api/caption", params=dict(params, path=path)).json()["free_text"] == first
+    assert target.with_suffix(".txt").read_text() == first
+    assert not list(target.parent.glob("sample-*.png"))
+    assert "variants" not in server._read_metadata_file(path)
+
+
+def test_variant_only_references_are_checked_and_copied(sample):
+    client, target = sample
+    names = upload(client, target)
+    target.with_suffix(".txt").write_text("Text only")
+    server._write_metadata_file(str(target), {"variants": [
+        {"caption": "From <Picture 1>", "references":names[:1]},
+        {"caption": "From <Picture 2>", "references":names[:1]},
+    ]})
+    result = client.post("/api/sample-checks", json={"paths":[str(target)]}).json()[str(target)]
+    assert result["reference_count"] == 1
+    assert "Variant 3" in str(result["issues"]) and "Variant 2" not in str(result["issues"])
+    clone = target.parent.with_name("copy")
+    assert list(server.portable_sources(target, clone / target.name)) == [
+        (target.parent / names[0], clone / names[0])]
+
+
 def test_import_copy_move_and_unlink(sample):
     client, target = sample
     names = upload(client, target)
