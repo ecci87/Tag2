@@ -42,6 +42,7 @@ from tag2_references import router as reference_router, portable_sources, crop_a
 from tag2_variants import selected_variants, variant_row, selected_id
 from urllib.parse import unquote as decode_variant_header
 from tag2_warnings import inspect_sample
+from tag2_repairs import repair_samples, RepairRequest
 from tag2_captions import (
     _build_caption_text,
     _get_caption_path,
@@ -1492,7 +1493,7 @@ async def enforce_remote_http_policy(request: Request, call_next):
     # File operations act on shared media and carry all overrides together.
     path = str(request.url.path or "")
     scoped = path.startswith(("/api/caption", "/api/media/meta", "/api/mask", "/api/auto-caption")) or path in (
-        "/api/list-images", "/api/sample-checks", "/api/crop/variant", "/api/section/rename", "/api/section/delete", "/api/group/delete"
+        "/api/list-images", "/api/sample-checks", "/api/sample-checks/repair", "/api/crop/variant", "/api/section/rename", "/api/section/delete", "/api/group/delete"
     )
     role = request.query_params.get("role", "weight") if path.startswith("/api/mask") else "weight"
     if role not in ("weight", "detail", "guard"):
@@ -1679,6 +1680,12 @@ def check_samples(data: SampleChecksRequest):
         except (HTTPException, OSError) as exc:
             results[value] = {"issues": [{"title": "Sample unavailable", "message": str(exc)}]}
     return results
+
+
+@app.post("/api/sample-checks/repair")
+def repair_sample_warnings(data: RepairRequest):
+    paths = [Path(_normalize_existing_media_path(value)) for value in dict.fromkeys(data.paths)]
+    return repair_samples(paths, data, _load_config().get("image_crops") or {})
 
 
 @app.get("/api/folders/suggest")

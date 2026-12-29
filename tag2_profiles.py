@@ -45,17 +45,17 @@ def sidecar(media, suffix, shared, *, write=False):
     return path if path.is_file() else shared
 
 
-def profile_artifacts(source, target):
-    """Copy/delete all overrides with the media, irrespective of active target."""
+def profile_artifacts(source, target, *, include_missing=False):
+    """Include all profiles. Rename checks also need destinations of absent overrides."""
     if source.suffix.lower() not in IMAGE_SUFFIXES:
         return
     for profile in PROFILES:
         for suffix in (".txt", ".meta.json", ".mask.png"):
             path = profile_file(source, profile, suffix)
-            if path.is_file():
+            if include_missing or path.is_file():
                 yield path, profile_file(target, profile, suffix)
     for profile in ("shared", *PROFILES):
         for role in ("detail", "guard"):
-            path = region_file(source, role, profile=profile)
-            if path.parent.name == profile and path.is_file():
+            path = source.parent / ".tag2" / profile / f"{source.name}.{role}.png"
+            if include_missing or path.is_file():
                 yield path, target.parent / ".tag2" / profile / f"{target.name}.{role}.png"

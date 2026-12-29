@@ -2082,6 +2082,7 @@ maskLatentDividerInput.addEventListener("input", (e) => {
   scheduleMaskLatentPreviewRender();
 });
 maskLatentNoiseInput.addEventListener("input", (e) => {
+  state.maskEditor.previewHead = null;
   state.maskEditor.latentNoiseTimestep = Math.round(clamp(Number(e.target.value || 0), 0, MASK_LATENT_NOISE_MAX_TIMESTEP));
   updateMaskControlLabels();
   scheduleMaskLatentPreviewRender({ imageDirty: true });

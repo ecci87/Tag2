@@ -10,6 +10,7 @@ checksMode.value = sessionStorage.getItem("tag2-target") || "";
 const targetProfile = checksMode.value;
 let checksSource = targetProfile;
 state.maskEditor.latentDivider = ["zib", "zit"].includes(targetProfile) ? 8 : 16;
+if (targetProfile === "mmh3i") state.maskEditor.latentBaseWidth = 1024;
 $("#target-scope").textContent = targetProfile
   ? "Images inherit shared files until edited · Videos stay shared"
   : "Editing shared files";
@@ -55,7 +56,7 @@ let checksAnchor = null;
 let checksPinned = false;
 
 // Same six PDD levels as AI Toolkit's minimax_h3_schedule, without terminal zero.
-const h3TrainingSigmas = [1, 0.967523694, 0.8875485063, 0.75, 0.532773912, 0.2320088744];
+const h3TrainingSigmas = [1, 0.9675236940383911, 0.8875485062599182, 0.75, 0.5327739119529724, 0.23200887441635132];
 
 function allowedH3Levels(lo, hi) {
   const min = lo == null ? null : getMaskLatentNoiseWeights(lo).noiseScale;
@@ -63,8 +64,65 @@ function allowedH3Levels(lo, hi) {
   const levels = h3TrainingSigmas.filter(s => (min == null || s + 1e-6 >= min) && (max == null || s - 1e-6 <= max));
   const target = min == null ? max : max == null ? min : (min + max) / 2;
   const nearest = h3TrainingSigmas.reduce((a,b) => Math.abs(a-target) <= Math.abs(b-target) ? a : b);
-  return {levels, nearest};
+  const invalid = lo != null && hi != null && lo > hi;
+  const active = invalid ? [] : levels.length ? levels : [nearest];
+  return {levels, nearest, active, invalid, min, max};
 }
+
+// Min t and Max t are inclusive thresholds, not rounded timestep labels.
+// The top sigma (1) is reachable only if Max t stays open.
+const h3Thresholds = new Map();
+function h3HeadBounds(i) {
+  if (h3Thresholds.has(i)) return h3Thresholds.get(i);
+  const sigma = h3TrainingSigmas[i];
+  let minT = 999, maxT = 0;
+  while (minT > 0 && getMaskLatentNoiseWeights(minT).noiseScale > sigma + 1e-6) minT--;
+  while (maxT < 1000 && getMaskLatentNoiseWeights(maxT).noiseScale < sigma - 1e-6) maxT++;
+  const bounds = {minT, maxT:maxT === 1000 ? null : maxT};
+  h3Thresholds.set(i, bounds);
+  return bounds;
+}
+
+function h3RangeForEditor() {
+  const read = field => field.value === "" ? null : Number(field.value);
+  return allowedH3Levels(read(metadataMinTInput), read(metadataMaxTInput));
+}
+
+function initHeadControls() {
+  if (targetProfile !== "mmh3i") return;
+  const first = $("#head-first"), last = $("#head-last");
+  h3TrainingSigmas.forEach((sigma, i) => {
+    const {minT, maxT} = h3HeadBounds(i);
+    const label = "H" + i;
+    for (const select of [first, last]) select.add(new Option(label, i));
+    for (const id of ["head-range", "mask-head-picker"]) {
+      const preview = id === "mask-head-picker";
+      const chip = document.createElement(preview ? "button" : "span");
+      chip.title = label + " · σ " + sigma.toFixed(5) + " · Min t ≤ " + minT +
+        (maxT == null ? " · leave Max t blank" : " · Max t ≥ " + maxT) +
+        (i ? " · H0 + offset H" + i : " · full noise");
+      const value = document.createElement("small");
+      value.textContent = sigma.toFixed(3);
+      chip.append(label, value);
+      if (preview) {
+        chip.type = "button";
+        chip.onclick = () => showH3NoiseLevel(i);
+      }
+      $("#" + id).append(chip);
+    }
+  });
+  function setRange(a, b) {
+    metadataMinTInput.value = b === 5 ? "" : h3HeadBounds(b).minT;
+    metadataMaxTInput.value = a === 0 ? "" : h3HeadBounds(a).maxT;
+    metadataMinTInput.dispatchEvent(new Event("input", {bubbles:true}));
+    metadataMaxTInput.dispatchEvent(new Event("input", {bubbles:true}));
+    updateProfileNoiseGuide();
+  }
+  first.onchange = () => setRange(+first.value, Math.max(+first.value, +last.value));
+  last.onchange = () => setRange(Math.min(+first.value, +last.value), +last.value);
+  $("#head-all").onclick = () => setRange(0, 5);
+}
+initHeadControls();
 
 function updateTargetScope() {
   const img = state.selectedPaths.size === 1 && getMediaItem([...state.selectedPaths][0]);
@@ -81,14 +139,25 @@ function updateProfileNoiseGuide() {
   updateTargetScope();
   const guide = $("#sample-noise-guide");
   guide.hidden = targetProfile !== "mmh3i" || state.selectedPaths.size !== 1 || getMediaItem([...state.selectedPaths][0])?.media_type !== "image";
+  if (targetProfile === "mmh3i") updateH3PreviewGuide();
   if (guide.hidden) return;
-  const lo = metadataMinTInput.value === "" ? null : Number(metadataMinTInput.value);
-  const hi = metadataMaxTInput.value === "" ? null : Number(metadataMaxTInput.value);
-  const {levels, nearest} = allowedH3Levels(lo, hi);
+  const {levels, nearest, active, invalid, min, max} = h3RangeForEditor();
   guide.classList.toggle("limited", levels.length < 2);
-  guide.textContent = lo != null && hi != null && lo > hi ? "Min t exceeds Max t" :
-    levels.length ? `H3 Image · ${levels.length} of 6 levels · σ ${levels.map(s => Number(s.toFixed(3))).join(" / ")}` :
-    `H3 Image · No matching level · nearest σ ${nearest.toFixed(5)}`;
+  $("#head-summary").textContent = invalid ? "Min t exceeds Max t" : levels.length
+    ? "H3 · " + levels.length + " of 6 noise levels enabled"
+    : "No match · fallback to H" + h3TrainingSigmas.indexOf(nearest);
+  Array.from($("#head-range").children).forEach((el,i) =>
+    el.classList.toggle("in-range", active.includes(h3TrainingSigmas[i])));
+  const first = h3TrainingSigmas.indexOf(active[0]);
+  const last = h3TrainingSigmas.indexOf(active[active.length - 1]);
+  $("#head-first").selectedIndex = first;
+  $("#head-last").selectedIndex = last;
+  $("#head-next").textContent = levels.length < 2 ? "" :
+    "Min t " + (h3HeadBounds(last).minT + 1) + " drops H" + last +
+    " · Max t " + ((h3HeadBounds(first).maxT ?? 1000) - 1) + " drops H" + first;
+  $("#head-bounds").textContent = "Min σ " + (min == null ? "open" : min.toFixed(4)) +
+    " · Max σ " + (max == null ? "open" : max.toFixed(4));
+  $("#head-note").textContent = "H0 is the base output. H1–H5 add offsets. Leave Max t blank for full noise.";
 }
 
 // Stable IDs match dataset_preflight.txt. A third value marks report-only checks.
@@ -271,6 +340,11 @@ function showSampleDetails(button, image, pinned) {
     if (issue.file && issue.file !== image.name) line("div", issue.file, "check-filename");
   }
   const open = line("button", "Open sample", "check-open");
+  if (checksSource !== "report" && issues.some(i => i.repair)) {
+    const fix = line("button", "Fix this sample…", "check-open");
+    fix.type = "button";
+    fix.onclick = () => reviewSampleFixes([image]);
+  }
   open.type = "button";
   open.onclick = async () => {
     closeSampleDetails();
@@ -344,11 +418,97 @@ function renderSampleFilter() {
   const count = state.images.filter(img => sampleIssues(img).length).length;
   const active = state.activeMetaFilters.issues;
   const pending = checksSource !== "report" && (checksWorker || checksPending.size);
+  const fixable = checksSource !== "report" && state.images.some(img => sampleIssues(img).some(i => i.repair));
+  $("#sample-fix-btn").hidden = !fixable;
+  $("#sample-fix-btn").disabled = !!pending;
   checksFilter.textContent = pending && !count ? "Checking…" : count + " flagged";
   checksFilter.disabled = !active && !count;
   checksFilter.classList.toggle("active", active);
   checksFilter.setAttribute("aria-pressed", String(active));
   checksFilter.title = active ? "Show all samples" : "Show only samples with warnings or review notes";
+}
+
+const fixesDialog = $("#sample-fixes");
+const fixesInfo = $("#sample-fix-info");
+const fixesApply = $("#sample-fix-apply");
+const fixesCancel = $("#sample-fix-cancel");
+let applyingFixes = false;
+$("#sample-fix-btn").onclick = () => reviewSampleFixes(state.images);
+fixesCancel.onclick = () => fixesDialog.close();
+fixesDialog.oncancel = event => { if (applyingFixes) event.preventDefault(); };
+fixesDialog.addEventListener("keydown", event => event.stopPropagation());
+
+async function requestSampleFixes(body) {
+  const response = await profileFetch("/api/sample-checks/repair", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Could not check the selected files.");
+  return data;
+}
+
+async function reviewSampleFixes(images) {
+  closeSampleDetails();
+  if (checksSource === "report" || fixesDialog.open || applyingFixes) return;
+  if (state.maskEditor.active || state.cropDirty || state.autoCaptioning || state.saving || refBusy ||
+      state.uploadQueueCurrentJob || state.aiRegionPicker.loading || state.aiRegionPicker.currentJob) {
+    return showErrorToast("Finish pending edits and close the mask editor before repairing files.");
+  }
+  if (!await savePendingMetadataChangesBeforeContextChange()) return;
+  for (const path of [...state.captionDraftPaths]) {
+    if (!await flushVariantCaption(path)) return;
+  }
+  const fixes = {};
+  for (const image of images) {
+    const eligible = sampleIssues(image).map(i => i.repair).filter(Boolean);
+    if (eligible.length) fixes[image.path] = eligible;
+  }
+  const paths = Object.keys(fixes);
+  if (!paths.length) return;
+  const folder = state.folder;
+  const listing = $("#sample-fix-changes");
+  listing.replaceChildren();
+  fixesInfo.textContent = "Checking current files…";
+  fixesApply.disabled = true;
+  fixesDialog.showModal();
+  const request = requestSampleFixes({paths, fixes});
+  fixesDialog.preview = request;
+  try {
+    const plan = await request;
+    if (!fixesDialog.open || fixesDialog.preview !== request) return;
+    fixesInfo.textContent = (images === state.images ? "Entire folder" : "One sample") +
+      " · " + plan.changes.length + (plan.changes.length === 1 ? " change" : " changes") +
+      " · " + plan.skipped.length + " skipped";
+    for (const [items, skipped] of [[plan.changes, false], [plan.skipped, true]]) {
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.textContent = (skipped ? "Skipped · " : "") + item;
+        if (skipped) row.className = "skipped";
+        listing.append(row);
+      }
+    }
+    fixesApply.disabled = !plan.changes.length;
+    fixesApply.onclick = async () => {
+      if (applyingFixes || folder !== state.folder) return;
+      applyingFixes = fixesApply.disabled = fixesCancel.disabled = true;
+      const selected = [...state.selectedPaths];
+      const preserveScrollTop = fileGridContainer.scrollTop;
+      try {
+        const result = await requestSampleFixes({paths, fixes, token:plan.token});
+        fixesDialog.close();
+        folderInput.value = folder;
+        await loadFolder({preserveScrollTop});
+        await selectUploadedImages(selected.map(path => result.renamed[path] || path), {preserveScrollTop});
+        statusBar.textContent = "Repairs applied. Rechecking files…";
+      } catch (error) {
+        fixesInfo.textContent = error.message;
+      } finally {
+        applyingFixes = fixesCancel.disabled = false;
+      }
+    };
+  } catch (error) {
+    if (fixesDialog.preview === request) fixesInfo.textContent = error.message;
+  }
 }
 
 checksFilter.onclick = () => {

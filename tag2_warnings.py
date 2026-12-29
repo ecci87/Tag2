@@ -39,8 +39,12 @@ def _inspect_image(path, mtime_ns, size, mask):
 def inspect_sample(path: Path):
     issues = []
 
-    def add(title, message, file=path, *, review=False):
-        issues.append(dict(title=title, message=message, file=file.name, review=review))
+    def add(title, message, file=path, *, review=False, repair=None):
+        issue = dict(title=title, message=message, file=file.name, review=review)
+        if repair:
+            issue["repair"] = repair
+            issue["repair_path"] = str(file)
+        issues.append(issue)
 
     def image_info(file, mask=False):
         try:
@@ -51,7 +55,10 @@ def inspect_sample(path: Path):
             return None
         expected = FORMATS.get(file.suffix.lower())
         if expected and info["format"] != expected:
-            add("Wrong file extension", f"Found {info['format']} data in a {expected} file. Re-export or rename it.", file)
+            extension = {"WEBP": ".webp", "JPEG": ".jpg", "PNG": ".png"}.get(info["format"])
+            local = file.parent == path.parent or file.parent == path.parent / ".references"
+            fix = extension if local and not mask and not info["animated"] else None
+            add("Wrong file extension", f"Found {info['format']} data in a {expected} file. Re-export or rename it.", file, repair=fix)
         if info["animated"]:
             add("Animated image", "Only the first frame trains. Export stills or use a video.", file)
         if info["mode"] in ("CMYK", "F", "I") or info["mode"].startswith("I;"):
@@ -109,7 +116,8 @@ def inspect_sample(path: Path):
         if not text.strip():
             add("Empty caption", "Enter a caption or check your default caption.", caption, review=True)
         elif any(c in text for c in ("\x00", "\ufffd", "\ufeff")):
-            add("Caption encoding", "Save the caption as UTF-8 without a BOM.", caption)
+            bom = text.startswith("\ufeff") and not any(c in text[1:] for c in ("\x00", "\ufffd", "\ufeff"))
+            add("Caption encoding", "Save the caption as UTF-8 without a BOM.", caption, repair="bom" if bom else None)
         elif "|" in text and text.count("{") != text.count("}"):
             add("Caption alternatives", "Check the unmatched braces.", caption, review=True)
     except FileNotFoundError:
@@ -142,7 +150,8 @@ def inspect_sample(path: Path):
     else:
         for wrong in (path.with_suffix(".meta.json"), Path(str(path) + ".json")):
             if wrong.is_file():
-                add("Misnamed metadata", f"Rename to {sidecar.name} to apply these settings.", wrong, review=True)
+                add("Misnamed metadata", f"Rename to {sidecar.name} to apply these settings.", wrong, review=True,
+                    repair="metadata" if wrong == path.with_suffix(".meta.json") and not video else None)
     for key in ("min_t", "max_t"):
         if key in meta and not 0 <= meta[key] <= 999:
             add("Noise bound out of range", f"{key}={meta[key]} is clamped to 0–999.", sidecar)

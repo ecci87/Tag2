@@ -95,6 +95,16 @@
 #preview-latent-mask-canvas[data-view-mode="mask"] {
   mix-blend-mode: normal;
 }
+/* Empty region masks have zero signal. Keep the underlying image visible. */
+:is(#preview-mask-canvas, #preview-latent-mask-canvas)[data-region][data-view-mode="overlay"] {
+  opacity: .5;
+}
+#mask-contours {
+  position:absolute; top:0; left:0; transform-origin:0 0;
+  pointer-events:none; z-index:2;
+}
+#mask-contour-label { display:flex; gap:5px; align-items:center; margin-top:5px; cursor:pointer; }
+#mask-contour-toggle { margin:0; accent-color:var(--accent); }
 #mask-editor-panel {
   position: absolute;
   top: 14px;
@@ -241,6 +251,7 @@
 #mask-latent-preview-controls.visible {
   display: grid;
 }
+#mask-latent-preview-controls .h3-fixed-divider { display:none; }
 #mask-latent-preview-meta {
   display: flex;
   align-items: center;

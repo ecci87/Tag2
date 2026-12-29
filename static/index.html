@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Image Captioning Tool</title>
 <link rel="stylesheet" href="/static/css/app-shell.css?v=20260521a">
-<link rel="stylesheet" href="/static/css/sample-warnings.css">
-<link rel="stylesheet" href="/static/css/app-preview.css?v=20260419b">
+<link rel="stylesheet" href="/static/css/sample-warnings.css?v=20261229a">
+<link rel="stylesheet" href="/static/css/app-preview.css?v=20261229a">
 <link rel="stylesheet" href="/static/css/app-captions.css?v=20260525d">
 <link rel="stylesheet" href="/static/css/app-dialogs.css?v=20260522a">
 <link rel="stylesheet" href="/static/css/references.css">
@@ -67,12 +67,13 @@
         <div class="panel-header-top">
           <span id="file-count">No media files</span>
           <button type="button" id="sample-check-filter" class="filter-chip" aria-pressed="false" disabled>0 flagged</button>
+          <button type="button" id="sample-fix-btn" class="filter-chip" title="Review automatic fixes for live warnings in this folder" hidden>Fix…</button>
         </div>
         <div class="sample-check-controls">
-          <label for="sample-check-mode">Target</label>
+          <label for="sample-check-mode">Target model</label>
           <select id="sample-check-mode" aria-label="Target model for annotations, checks and latent preview" title="Shared edits the original sidecars. Named profiles inherit them until you save an override.">
             <option value="">Shared</option>
-            <option value="mmh3i">MMH3 Image</option>
+            <option value="mmh3i">MiniMax H3 Image</option>
             <option value="zib">Z-Image Base</option>
             <option value="zit">Z-Image Turbo</option>
           </select>
@@ -117,6 +118,7 @@
         <canvas id="preview-mask-canvas" aria-hidden="true"></canvas>
         <canvas id="preview-latent-image-canvas" aria-hidden="true"></canvas>
         <canvas id="preview-latent-mask-canvas" aria-hidden="true"></canvas>
+        <canvas id="mask-contours" aria-hidden="true" hidden></canvas>
         <div id="file-drop-hint">Drop image or video files here to add them to the upload queue</div>
         <div id="preview-caption-overlay" aria-live="polite">
           <div id="preview-caption-overlay-header">
@@ -136,6 +138,9 @@
               <button type="button" data-mask-role="guard" title="Exclude from teacher preservation">Guard</button>
             </div>
             <div id="mask-role-note"></div>
+            <label id="mask-contour-label" title="Trace edges from the original image as a visual guide. Never saved in a mask.">
+              <input id="mask-contour-toggle" type="checkbox"> Show contours
+            </label>
             <details id="mask-expand">
               <summary>Detail → Guard</summary>
               <div>
@@ -171,8 +176,11 @@
             <span id="mask-brush-steepness-label">8.0</span>
           </label>
           <div id="mask-latent-preview-controls">
+            <label id="mask-h3-auto" hidden title="Estimate the standard AI Toolkit bucket from the original aspect ratio and training resolution.">
+              <input id="mask-h3-buckets" type="checkbox" checked> H3 bucket estimate · /16
+            </label>
             <label class="mask-editor-field" for="mask-latent-base-width">
-              <span>Base</span>
+              <span id="mask-base-caption">Base</span>
               <input id="mask-latent-base-width" type="range" min="0" max="3" step="1" value="0">
               <span id="mask-latent-base-width-label">512 px</span>
             </label>
@@ -186,6 +194,11 @@
               <input id="mask-latent-noise" type="range" min="0" max="999" step="1" value="0">
               <span id="mask-latent-noise-label">t=0</span>
             </label>
+            <div id="mask-h3-heads" hidden>
+              <div id="mask-head-picker" class="h3-heads"></div>
+              <button id="mask-head-clear" type="button">Clean</button>
+              <div id="mask-head-summary"></div>
+            </div>
             <div id="mask-latent-preview-meta">
               <span id="mask-latent-base-size-label">Base 512×512</span>
               <span id="mask-latent-grid-size-label">Latent 32×32</span>
@@ -395,6 +408,18 @@
               <span>Max t</span>
               <input id="metadata-max-t-input" type="number" step="1" placeholder="Not set" inputmode="numeric" disabled>
             </label>
+            <div id="sample-noise-guide" class="metadata-field-wide" hidden>
+              <strong id="head-summary" aria-live="polite"></strong>
+              <div class="h3-heads" id="head-range"></div>
+              <div id="head-bounds"></div>
+              <div id="head-next"></div>
+              <div id="head-shortcuts">
+                <label>First <select id="head-first"></select></label>
+                <label>Last <select id="head-last"></select></label>
+                <button type="button" id="head-all">All</button>
+              </div>
+              <div id="head-note"></div>
+            </div>
             <label class="metadata-field">
               <span>Origin ID</span>
               <input id="metadata-origin_id" type="text" disabled>
@@ -431,7 +456,6 @@
               <span>Enable Caption Dropout For This Sample</span>
             </label>
           </div>
-          <div id="sample-noise-guide" hidden></div>
           <div class="metadata-editor-guidance" role="note" aria-label="Metadata usage hints">
             <p><strong>Reminder:</strong> <code>Min t</code> and <code>Max t</code> limit which timesteps a sample can use. Keep <code>Min t</code> less than or equal to <code>Max t</code>.</p>
             <p><strong>Lower Max t</strong> when the image has a hard-to-reproduce composition, pose, framing, or scene layout. This keeps the model from learning to invent that exact structure and shifts the learning signal more toward the details the sample provides.</p>
@@ -695,14 +719,24 @@
 <script defer src="/static/js/features/app-file-actions.js?v=20260522a"></script>
 <script defer src="/static/js/features/app-caption-data.js?v=20260525d"></script>
 <script defer src="/static/js/features/app-filters-ui.js?v=20260426a"></script>
-<script defer src="/static/js/features/app-mask-editor.js?v=20260525f"></script>
+<script defer src="/static/js/features/app-mask-editor.js?v=20261229a"></script>
 <script defer src="/static/js/features/app-media-workspace.js?v=20260521a"></script>
 <script defer src="/static/js/features/app-settings.js?v=20260920a"></script>
 <script defer src="/static/js/features/app-preview-tools.js?v=20260521a"></script>
 <script defer src="/static/js/features/app-media-playback.js?v=20260521a"></script>
 <aside id="sample-check-details" role="dialog" aria-label="Sample issues" hidden></aside>
-<script defer src="/static/js/features/app-sample-warnings.js"></script>
-<script defer src="/static/js/features/app-browser.js?v=20260525d"></script>
+<dialog id="sample-fixes" aria-labelledby="sample-fix-title">
+  <h3 id="sample-fix-title">Review automatic fixes</h3>
+  <p id="sample-fix-info" role="status"></p>
+  <div id="sample-fix-changes"></div>
+  <p id="sample-fix-note">Stop training before applying changes. Restart from your checkpoint afterwards. Local reference links in this folder and its Tag2 profiles are updated. Check external links and manifests separately.</p>
+  <div class="fix-actions">
+    <button id="sample-fix-cancel" type="button">Cancel</button>
+    <button id="sample-fix-apply" type="button" disabled>Apply fixes</button>
+  </div>
+</dialog>
+<script defer src="/static/js/features/app-sample-warnings.js?v=20261229a"></script>
+<script defer src="/static/js/features/app-browser.js?v=20261229a"></script>
 <script defer src="/static/js/features/app-caption-editor.js?v=20260920a"></script>
 <dialog id="ref-dialog">
   <header class="refs-row"><strong id="ref-heading"></strong><button id="ref-close" type="button" aria-label="Close">Close</button></header>

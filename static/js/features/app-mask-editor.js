@@ -1,4 +1,60 @@
 const maskRoles = $("#mask-roles");
+const contourToggle = $("#mask-contour-toggle");
+const contourGuide = $("#mask-contours");
+let contourSource = "";
+
+// Keep the guide separate from all brush, history, signal and export buffers.
+// Bound the work on large photos and reuse the edges across zooms and role changes.
+function drawContourGuide(image) {
+  const scale = Math.min(1, 2048 / Math.max(image.naturalWidth, image.naturalHeight));
+  const w = contourGuide.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  const h = contourGuide.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const ctx = contourGuide.getContext("2d", {willReadFrequently:true});
+  ctx.drawImage(image, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const gray = new Uint8Array(w*h);
+  for (let i=0, p=0; i<gray.length; i++, p+=4) {
+    gray[i] = (54*rgba[p] + 183*rgba[p+1] + 19*rgba[p+2]) >> 8;
+  }
+  const edges = ctx.createImageData(w,h);
+  for (let y=1; y<h-1; y++) {
+    for (let i=y*w+1; i<(y+1)*w-1; i++) {
+      // Sobel gradients on the original, even when showing noisy latent blocks.
+      const a = gray[i+w+1] - gray[i-w-1], b = gray[i+w-1] - gray[i-w+1];
+      const dx = a-b + 2*(gray[i+1]-gray[i-1]);
+      const dy = a+b + 2*(gray[i+w]-gray[i-w]);
+      const strength = Math.abs(dx) + Math.abs(dy);
+      if (strength <= 60) continue;
+      const p = i*4;
+      edges.data[p] = 27;
+      edges.data[p+1] = 207;
+      edges.data[p+2] = 246;
+      edges.data[p+3] = Math.min(210, (strength-60)*0.85);
+    }
+  }
+  ctx.putImageData(edges,0,0);
+}
+
+function syncContourGuide() {
+  const editor = state.maskEditor;
+  const show = contourToggle.checked && isMaskEditorMaskMode() && editor.mediaType === "image" &&
+    !editor.loading && editor.path === state.previewPath && previewImg.complete && previewImg.naturalWidth;
+  contourGuide.hidden = !show;
+  if (!show) {
+    if (!editor.active && contourSource) {
+      contourGuide.width = contourGuide.height = 0;
+      contourSource = "";
+    }
+    return;
+  }
+  if (contourSource !== previewImg.currentSrc) {
+    drawContourGuide(previewImg);
+    contourSource = previewImg.currentSrc;
+  }
+  applyTransformToElement(contourGuide);
+}
+contourToggle.addEventListener("change", syncContourGuide);
+previewImg.addEventListener("load", () => { contourSource = ""; syncContourGuide(); });
 const maskRoleNotes = {
   weight: "White allows learning. Black blocks all loss terms.",
   detail: "White marks detail to emphasize and excludes it from teacher preservation.",
@@ -815,7 +871,7 @@ const MASK_LATENT_NOISE_MAX_TIMESTEP = 999;
 const MASK_LATENT_NOISE_BETA_START = 0.00085;
 const MASK_LATENT_NOISE_BETA_END = 0.012;
 const MASK_LATENT_NOISE_ALPHA_CUMPROD = (() => {
-  const alphaCumprod = new Float32Array(MASK_LATENT_NOISE_MAX_TIMESTEP + 1);
+  const alphaCumprod = new Float64Array(MASK_LATENT_NOISE_MAX_TIMESTEP + 1);
   alphaCumprod[0] = 1;
   const betaStartSqrt = Math.sqrt(MASK_LATENT_NOISE_BETA_START);
   const betaEndSqrt = Math.sqrt(MASK_LATENT_NOISE_BETA_END);
@@ -879,6 +935,56 @@ function ensureMaskLatentNoiseBuffer(width, height) {
   return noiseValues;
 }
 
+function h3ImagePreview() {
+  return $("#sample-check-mode").value === "mmh3i" && state.maskEditor.mediaType === "image";
+}
+
+function showH3NoiseLevel(index) {
+  const editor = state.maskEditor;
+  editor.previewHead = index;
+  editor.latentNoiseTimestep = index == null ? 0 : h3HeadBounds(index).minT;
+  updateMaskControlLabels();
+  scheduleMaskLatentPreviewRender({imageDirty:true});
+}
+$("#mask-head-clear").onclick = () => showH3NoiseLevel(null);
+$("#mask-h3-buckets").onchange = () => {
+  renderMaskEditorUi();
+  scheduleMaskLatentPreviewRender({imageDirty:true});
+};
+
+function previewNoiseWeights() {
+  const editor = state.maskEditor;
+  const weights = getMaskLatentNoiseWeights(editor.latentNoiseTimestep);
+  if (!h3ImagePreview()) return weights;
+  const sigma = editor.previewHead == null ? weights.noiseScale : h3TrainingSigmas[editor.previewHead];
+  return {signalScale:1-sigma, noiseScale:sigma};
+}
+
+function updateH3PreviewGuide() {
+  const editor = state.maskEditor;
+  const show = h3ImagePreview() && isMaskEditorMaskMode();
+  $("#mask-h3-auto").hidden = $("#mask-h3-heads").hidden = !show;
+  const auto = show && $("#mask-h3-buckets").checked;
+  $("#mask-base-caption").textContent = auto ? "Res." : "Base";
+  maskLatentDividerInput.closest("label").classList.toggle("h3-fixed-divider", auto);
+  if (!show || !editor.latentPreviewEnabled) return;
+  const {active, levels, invalid} = h3RangeForEditor();
+  const single = state.selectedPaths.size === 1;
+  const index = editor.previewHead;
+  Array.from($("#mask-head-picker").children).forEach((el,i) => {
+    el.classList.toggle("in-range", single && active.includes(h3TrainingSigmas[i]));
+    el.setAttribute("aria-pressed", String(index === i));
+  });
+  const sigma = previewNoiseWeights().noiseScale;
+  let note = !single ? "Multiple samples" : invalid ? "Invalid bounds" : !levels.length ?
+    "Fallback H" + h3TrainingSigmas.indexOf(active[0]) :
+    "Enabled H" + h3TrainingSigmas.indexOf(active[0]) +
+      (active.length > 1 ? "–H" + h3TrainingSigmas.indexOf(active[active.length - 1]) : "");
+  if (single && index != null && !invalid && !active.includes(sigma)) note = "Outside training range";
+  $("#mask-head-summary").textContent = "σ " + sigma.toFixed(4) + " · " + note +
+    ". RGB estimate only. " + (auto ? "Match Res. to training. Crops may differ." : "Match Base to bucket width. Use /16.");
+}
+
 function applyMaskLatentNoisePreview(ctx, width, height) {
   const timestep = Math.round(clamp(Number(state.maskEditor.latentNoiseTimestep || 0), 0, MASK_LATENT_NOISE_MAX_TIMESTEP));
   if (!ctx || !width || !height || timestep <= 0) {
@@ -888,7 +994,7 @@ function applyMaskLatentNoisePreview(ctx, width, height) {
   if (!noiseValues) {
     return;
   }
-  const { signalScale, noiseScale } = getMaskLatentNoiseWeights(timestep);
+  const { signalScale, noiseScale } = previewNoiseWeights();
   if (noiseScale <= 0) {
     return;
   }
@@ -940,7 +1046,7 @@ function updateMaskControlLabels() {
   maskLatentBaseWidthInput.min = "0";
   maskLatentBaseWidthInput.max = String(Math.max(0, latentBaseWidthPresets.length - 1));
   maskLatentBaseWidthInput.step = "1";
-  maskLatentBaseWidthInput.value = String(getMaskLatentBaseWidthPresetIndex(latentMetrics.baseWidth, latentBaseWidthPresets));
+  maskLatentBaseWidthInput.value = String(getMaskLatentBaseWidthPresetIndex(latentMetrics.resolution, latentBaseWidthPresets));
   maskLatentDividerInput.value = String(latentMetrics.divider);
   maskLatentNoiseInput.min = "0";
   maskLatentNoiseInput.max = String(MASK_LATENT_NOISE_MAX_TIMESTEP);
@@ -952,7 +1058,9 @@ function updateMaskControlLabels() {
   maskBrushColorLabel.textContent = brushColor;
   maskBrushCoreLabel.textContent = `${Math.round(brushCore)}%`;
   maskBrushSteepnessLabel.textContent = brushSteepness.toFixed(1);
-  maskLatentNoiseLabel.textContent = `t=${latentNoiseTimestep}`;
+  maskLatentNoiseLabel.textContent = h3ImagePreview() && state.maskEditor.previewHead != null
+    ? "H" + state.maskEditor.previewHead : `t=${latentNoiseTimestep}`;
+  updateH3PreviewGuide();
   if (imageMode) {
     maskResetBtn.textContent = "Reset Image";
     maskResetBtn.title = "Restore the image edit overlay to the original image";
@@ -966,7 +1074,7 @@ function updateMaskControlLabels() {
   maskResetBtn.title = batchCount > 1
     ? `Fill the full mask with ${Math.round(brushValue)}% on ${batchCount} selected images`
     : `Fill the full mask with ${Math.round(brushValue)}%`;
-  maskLatentBaseWidthLabel.textContent = `${latentMetrics.baseWidth}px`;
+  maskLatentBaseWidthLabel.textContent = `${latentMetrics.resolution}px`;
   maskLatentDividerLabel.textContent = `/${latentMetrics.divider}`;
   maskLatentBaseSizeLabel.textContent = `Base ${latentMetrics.baseWidth}\u00D7${latentMetrics.baseHeight}`;
   maskLatentGridSizeLabel.textContent = `Latent ${latentMetrics.latentWidth}\u00D7${latentMetrics.latentHeight}`;
@@ -977,15 +1085,35 @@ function updateMaskControlLabels() {
     : (state.maskEditor.saving ? "Saving..." : `${Math.round(brushValue)}%${batchCount > 1 ? ` (${batchCount} images)` : ""}`);
 }
 
+// Match toolkit.buckets.get_bucket_for_image_size with H3's 32px patch alignment.
+function h3PreviewBucket(width, height, resolution) {
+  const pixels = Math.min(width * height, resolution ** 2);
+  const scale = Math.sqrt(pixels / (width * height)) / 32;
+  const sizes = n => [Math.floor(n*scale)*32, Math.ceil(n*scale)*32];
+  const widths = sizes(width), heights = sizes(height);
+  let best = [Math.max(32,widths[0]), Math.max(32,heights[0])], distance = Infinity;
+  for (const w of widths) for (const h of heights) {
+    const diff = Math.abs(w*h - pixels);
+    if (w && h && w*h <= resolution**2 && diff < distance) {
+      best = [w,h];
+      distance = diff;
+    }
+  }
+  return best;
+}
+
 function getMaskLatentPreviewMetrics() {
   const sourceWidth = Math.max(1, Number(state.maskEditor.imageWidth || imgNatW || 1));
   const sourceHeight = Math.max(1, Number(state.maskEditor.imageHeight || imgNatH || 1));
-  const baseWidth = getNearestMaskLatentBaseWidthPreset(state.maskEditor.latentBaseWidth || 512);
-  const baseHeight = Math.max(1, Math.round(baseWidth * (sourceHeight / Math.max(1, sourceWidth))));
-  const divider = Math.round(clamp(Number(state.maskEditor.latentDivider || 16), 1, 64));
+  const resolution = getNearestMaskLatentBaseWidthPreset(state.maskEditor.latentBaseWidth || 512);
+  const auto = h3ImagePreview() && $("#mask-h3-buckets").checked;
+  const [baseWidth, baseHeight] = auto
+    ? h3PreviewBucket(state.maskEditor.sourceWidth || sourceWidth, state.maskEditor.sourceHeight || sourceHeight, resolution)
+    : [resolution, Math.max(1, Math.round(resolution * sourceHeight / sourceWidth))];
+  const divider = auto ? 16 : Math.round(clamp(Number(state.maskEditor.latentDivider || 16), 1, 64));
   const latentWidth = Math.max(1, Math.round(baseWidth / divider));
   const latentHeight = Math.max(1, Math.round(baseHeight / divider));
-  return { sourceWidth, sourceHeight, baseWidth, baseHeight, divider, latentWidth, latentHeight };
+  return { sourceWidth, sourceHeight, resolution, baseWidth, baseHeight, divider, latentWidth, latentHeight };
 }
 
 function resizeCanvasTo(canvas, width, height) {
@@ -1431,6 +1559,10 @@ function redoMaskEdit() {
 }
 
 function applyMaskViewMode() {
+  const region = ["detail", "guard"].includes(state.maskEditor.role);
+  for (const canvas of [previewMaskCanvas, previewLatentMaskCanvas]) {
+    canvas.toggleAttribute("data-region", region);
+  }
   if (!isMaskEditorMaskMode()) {
     previewMaskCanvas.dataset.viewMode = "overlay";
     previewLatentMaskCanvas.dataset.viewMode = "overlay";
@@ -1619,6 +1751,7 @@ function renderMaskEditorUi() {
 }
 
 function applyMaskCanvasTransform() {
+  syncContourGuide();
   if (!isMaskEditorMaskMode()) {
     previewMaskCanvas.style.display = "none";
     return;
